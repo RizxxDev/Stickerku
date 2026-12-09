@@ -1,0 +1,82 @@
+# Pipeline Editor & Pemrosesan Media
+
+Dokumen ini membahas sistem koordinat kanvas editor, alat manipulasi gambar, segmentasi background, rendering animasi/ekspor, serta pemrosesan audio dan video/GIF.
+
+---
+
+## 1. Sistem Koordinat & Kanvas Interaktif
+
+- **Ruang Koordinat Ternormalisasi**: Seluruh koordinat pada `BrushStroke`, `EraserStroke`, `TextLayer`, dan `EmojiLayer` disimpan dalam ruang kanvas **512.0 × 512.0** (`StickerRenderer.canvasSize = 512.0`).
+- **Konversi Layar ↔ Kanvas & Dark Studio Well**: [StickerCanvasView](../lib/widgets/sticker_canvas_view.dart) selalu berada dalam *Dark Studio Well* (`#0D141B` + checkerboard gelap) di Dark maupun Light Mode agar outline putih tetap terlihat tajam. Posisi sentuhan dikonversi memakai rasio `512.0 / side`.
+- **Center Snap Guides & Quick-Action Layer**: Saat menggeser `TextLayer` atau `EmojiLayer` mendekati sumbu tengah `256.0` dalam jarak `±8px`, posisi otomatis menempel (*snap*), garis panduan emerald ditampilkan, dan `HapticFeedback.selectionClick()` dipicu. Layer terpilih menampilkan bounding box ber-handle sudut serta bar aksi cepat mengambang (**Edit**, **Duplikat**, **Hapus**).
+- **Keamanan Keluar & Aksesibilitas**: `EditorScreen` melindungi perubahan yang belum disimpan dengan `PopScope` jika `_undoStack.isNotEmpty`, toolbar 8-tool memiliki *scroll-fade hint* (`ShaderMask` + chevron), dan animasi preview otomatis berhenti jika *reduced motion* (`MediaQuery.disableAnimationsOf`) aktif di sistem.
+
+### 8 Tool Editor & Interaksi Gesture
+Didefinisikan di `EditorScreen` dan `EditorToolPanel` ([editor_tool_panels.dart](../lib/widgets/editor_tool_panels.dart)):
+
+1. **`crop`**: Memilih 5 bentuk kliping (`square`, `rounded`, `circle`, `heart`, `star`) serta menggeser/zoom (`0.35..4.0`)/memutar gambar dasar melalui gesture pinch/pan. Tombol *Reset* mengembalikan offset, scale, rotation, dan crop ke default.
+2. **`cutout` (Hapus BG)**: Memiliki tombol *Auto Cutout AI*, tombol *Reset BG*, dan 3 sub-mode (`CutoutSubMode`):
+   - `magicWand`: Ketuk titik di kanvas untuk menghapus warna latar yang berdekatan (hanya untuk foto statis).
+   - `manualErase`: Kuas penghapus (`8..72px`) menggunakan `BlendMode.dstOut` di dalam `saveLayer`.
+   - `manualRestore`: Kuas pemulih (`8..72px`) yang menggambar ulang piksel dari `originalUncutImage` menggunakan masker `BlendMode.srcIn`.
+3. **`outline`**: Slider ketebalan garis tepi (`0..24px`) dan pilihan 9 warna dari `EditorPalettes.colors`.
+4. **`brush`**: Kuas gambar bebas (`4..44px`) dengan 9 pilihan warna dan tombol *Hapus Coretan*.
+5. **`text`**: Modal bottom sheet `showTextLayerDialog` dengan 4 gaya font (`impact`/Tebal WA, `italic`, `serif`, `mono`), warna teks, warna outline teks, dan latar label pill opsional (tanpa latar / gelap / hijau emerald). Ketuk dua kali teks terpilih di kanvas untuk mengedit ulang.
+6. **`emoji`**: 24 emoji cepat (`EditorPalettes.emojis`) yang dapat ditambah ke kanvas, digeser, di-zoom (`0.35..3.5`), diputar, atau dihapus saat terpilih.
+7. **`motion`**: 6 preset animasi (`MotionPreset`) untuk mengubah foto statis menjadi stiker bergerak (`Animated WebP`), atau menambah efek tambahan pada sumber Video/GIF.
+8. **`audio`**: Rekam suara langsung, pilih file audio eksternal, putar/hentikan preview audio, atau hapus audio untuk kembali ke mode `No Audio`.
+
+Hit-test overlay pada kanvas memeriksa `textLayers` dari atas ke bawah (`reversed`), lalu `emojiLayers`, dan jika tidak ada yang terkena maka gesture menggeser/memutar gambar dasar (`base`).
+
+---
+
+## 2. Pipeline Hapus Background ([segmentation_service.dart](../lib/services/segmentation_service.dart))
+
+Kedua metode otomatis (`Auto Cutout AI` & `Magic Wand`) **dinonaktifkan pada sumber multi-frame** (Video/GIF) di UI editor.
+
+1. **`SegmentationService.autoCutoutPortrait(Uint8List)`**:
+   - Mendekode gambar dengan package `image` (`img.decodeImage`), mengecilkan dimensi terpanjang maksimal `1024px` untuk kecepatan dan akurasi ML Kit, lalu menulis PNG sementara ke direktori temp.
+   - Menjalankan `SelfieSegmenter(mode: SegmenterMode.single, enableRawSizeMask: false)` secara offline.
+   - Melakukan *alpha feathering* berdasarkan confidence mask ML Kit:
+     - `score <= 0.35` → transparan penuh (`factor = 0.0`).
+     - `score >= 0.65` → opak penuh (`factor = 1.0`).
+     - `0.35 < score < 0.65` → interpolasi linear `(score - 0.35) / 0.30`.
+   - Jika piksel foreground `< 1%` dari total piksel (`w * h * 0.01`), fungsi mengembalikan `null` sehingga UI menampilkan pesan saran untuk memakai Magic Wand / Hapus Manual.
+2. **`SegmentationService.magicWandCutout({sourceImageBytes, normalizedTap, tolerance = 48})`**:
+   - Menjalankan BFS 4-tetangga pada koordinat tap ternormalisasi (`0.0..1.0`) menggunakan jarak warna Euclidean kuadrat di ruang RGB (`tolSq = tolerance * tolerance * 3`).
+   - Piksel dengan `ratio = sqrt(distSq / tolSq) > 0.82` diberi *soft feathering* (`((ratio - 0.82) / 0.18 * 140)`), sisanya dibuat transparan (`alpha = 0`).
+
+---
+
+## 3. Pipeline Rendering & Animasi ([sticker_renderer.dart](../lib/services/sticker_renderer.dart))
+
+### Urutan Komposisi Layer (`renderDocumentFrame`)
+1. **Base Subject Layer (`_renderBaseSubjectLayer`)**:
+   - Menerapkan `clipPath` sesuai `CropShape` (kecuali `square`).
+   - Membuka `saveLayer` dan menggambar base image yang di-fit ke kotak aman **464 × 464** di tengah kanvas 512×512 (menyisakan margin 24px agar silhouette outline tidak terpotong tepi).
+   - Menerapkan seluruh `eraserStrokes` berurutan (`dstOut` untuk hapus, `srcIn` dengan `originalUncutImage` untuk pulihkan).
+2. **Komposisi Final 512×512**:
+   - Menerapkan transformasi animasi deterministik dari `computeMotionTransform(doc.motionPreset, motionPhase)` di titik pusat `(256, 256)`.
+   - Menggambar `drawSilhouetteOutline` (jika `outlineWidth > 0.5`).
+   - Menggambar subjek hasil cutout, coretan `brushStrokes`, `emojiLayers`, dan `textLayers` (mengikuti `motion.textOpacity`, khusus preset `blinkText`).
+
+### Strategi Ekspor Frame (`renderAllExportFrames`)
+- **Sumber Multi-Frame (Video / GIF)**: Merender setiap frame dari `sourceFramePaths` dengan `motionPhase = i / total`, mempertahankan `doc.sourceFrameDurationMs`.
+- **Foto Statis (`MotionPreset.none`)**: Merender 1 PNG (`exp_000.png`, durasi nominal `120ms`).
+- **Foto Statis + `MotionPreset`**: Merender **12 frame PNG** (`motionPhase = i / 12`) dengan `frameDurationMs = 90` (~1,08 detik per loop).
+
+### Perbedaan Minor Preview vs Export
+- **Outline**: Preview di `StickerCanvasView` menggambar siluet pada **12 arah** (1 ring) agar ringan secara real-time, sedangkan ekspor di `StickerRenderer.drawSilhouetteOutline` menggunakan **16 arah** (dan **2 ring** di `0.5 * width` dan `width` ketika `outlineWidth > 10`) agar hasil akhir lebih mulus.
+- **Restore Stroke pada Multi-Frame**: Pada `renderAllExportFrames` cabang `isMultiFrameSource`, parameter `originalUncutImage` tidak diteruskan ke `renderDocumentFrame`, sehingga stroke bertipe `isRestore = true` hanya berpengaruh pada mode foto tunggal saat ekspor.
+
+---
+
+## 4. Pipeline Audio, Video, dan GIF
+
+- **Audio ([audio_service.dart](../lib/services/audio_service.dart))**:
+  - **Rekam**: Meminta izin `Permission.microphone`, merekam format **AAC-LC** (`96 kbps`, `44100 Hz`) ke `<filesDir>/audio/rec_<ts>.m4a`. Di `EditorScreen`, timer otomatis menghentikan rekaman pada **15 detik**; durasi di-clamp `500..15000 ms`.
+  - **Pilih File**: Menggunakan `FilePicker.pickFile(type: FileType.audio)`, menyalin file ke `<filesDir>/audio/audio_<ts>.<ext>`, lalu mengukur durasi via `AudioPlayer.getDuration()` (fallback `3000 ms`, clamp `500..15000 ms`).
+- **GIF Import (`StickerRenderer.decodeGifToFrames`)**:
+  - Menggunakan `img.GifDecoder` untuk memecah frame GIF, melakukan sampling maksimal **24 frame** (memakai `stride = ceil(frames / 24)`), crop tengah menjadi `512×512` PNG ke temp dir, dan menghitung `frameDurationMs` rata-rata (`60..400 ms`).
+- **Video Import ([video_trim_screen.dart](../lib/screens/video_trim_screen.dart))**:
+  - Memutar video sumber via `video_player`, membatasi rentang seleksi `0.4–7.0` detik, lalu memanggil `NativeBridgeService.extractVideoFrames(..., fps: 8)` dan opsional `extractAudioFromVideo(...)` sebelum membuka `EditorScreen`.

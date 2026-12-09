@@ -1,0 +1,115 @@
+# Log Bug, Kesalahan & Aturan Pencegahan — StikerKu
+
+Dokumen ini mencatat bug, kesalahan implementasi, dan kendala lingkungan **non-trivial** yang ditemukan selama pengembangan StikerKu agar kesalahan serupa tidak terulang.
+
+## Kapan Harus Mencatat di Sini
+- **Catat**: Bug logika, mismatch kontrak `MethodChannel` / `packs.json` / `StickerContentProvider`, error encoder WebP/MP4/media, kegagalan aturan WhatsApp Sticker, masalah build/SDK/environment, atau kesalahan berulang.
+- **Jangan catat**: Typo sintaks sepele atau error sementara yang langsung terdeteksi linter sebelum selesai ditulis.
+- **Pruning**: Jika sebuah isu *Open* sudah diperbaiki tuntas, ubah statusnya menjadi `Fixed` beserta solusinya; hapus entri hanya jika seluruh fitur/subsistem terkait sudah dihapus total dari kode.
+
+## Template Entri Baru
+
+```markdown
+### BUG-XXX — [Judul Singkat Masalah]
+- **Tanggal**: YYYY-MM-DD
+- **Status**: Open | Workaround | Fixed
+- **Area / File**: `path/ke/file` (`NamaSimbol`)
+- **Gejala**: Apa yang terlihat atau error yang muncul.
+- **Akar Masalah**: Penyebab teknis sebenarnya.
+- **Solusi / Status Saat Ini**: Bagaimana diperbaiki atau kondisi kode saat ini.
+- **Aturan Pencegahan**: Aturan konkret agar tidak terulang di sesi berikutnya.
+```
+
+---
+
+## Catatan Bug & Kesalahan Terdaftar
+
+### BUG-001 — `android/local.properties` Masih Memakai Path Linux Devbox
+- **Tanggal**: 2026-12-08 (Diperbarui: 2026-12-09)
+- **Status**: Fixed (Environment Windows Terpasang)
+- **Area / File**: [android/local.properties](../android/local.properties)
+- **Gejala**: Build Android di Windows gagal menemukan Flutter SDK / Android SDK, dan `flutter` CLI belum tersedia di `PATH`.
+- **Akar Masalah**: Source zip berasal dari lingkungan devbox Linux sehingga berisi `flutter.sdk=/opt/flutter` dan `sdk.dir=/opt/android-sdk`.
+- **Solusi / Status Saat Ini**: Flutter `3.50.2` (Dart `3.14.2`) telah dipasang di `D:\App\flutter` (dengan `PUB_CACHE=D:\App\pub-cache` dan `ANDROID_HOME=C:\Users\RIZIQ\AppData\Local\Android\Sdk` di User environment variables agar drive `C:` tetap lega), serta `android/local.properties` sudah diarahkan ke SDK Windows lokal.
+- **Aturan Pencegahan**: Saat memindahkan workspace lintas OS, selalu cek `android/local.properties` dan arahkan `PUB_CACHE` ke drive berkapasitas besar sebelum mengeksekusi Gradle/Flutter build.
+
+### BUG-002 — Risiko Salah Impor `package:flutter/material.dart`
+- **Tanggal**: 2026-12-08
+- **Status**: Workaround (Konvensi Aktif)
+- **Area / File**: Seluruh file UI di `lib/` & `test/widget_test.dart`
+- **Gejala**: Ketidakkonsistenan tipe widget/theme atau lint bila mencampur `flutter/material.dart` dan `material_ui/material_ui.dart`.
+- **Akar Masalah**: Proyek ini memakai `material_ui: ^1.1.0` di `pubspec.yaml` dan seluruh file UI mengimpor `package:material_ui/material_ui.dart`.
+- **Solusi / Status Saat Ini**: Pertahankan impor `package:material_ui/material_ui.dart` secara konsisten di semua file UI baru maupun perubahan.
+- **Aturan Pencegahan**: Jangan menambahkan `import 'package:flutter/material.dart'` di file UI StikerKu kecuali benar-benar bermigrasi penuh dan memperbarui seluruh file.
+
+### BUG-003 — Build Release Android Masih Menggunakan Debug Signing Config
+- **Tanggal**: 2026-12-08
+- **Status**: Open (Pre-Release Blocker)
+- **Area / File**: [android/app/build.gradle.kts](../android/app/build.gradle.kts) (`buildTypes.release`)
+- **Gejala**: APK/AAB release tertanda-tangani dengan debug key sehingga akan ditolak oleh Play Store dan berisiko konflik signature WhatsApp bila di-update.
+- **Akar Masalah**: `buildTypes.release` masih diset `signingConfig = signingConfigs.getByName("debug")`.
+- **Solusi / Status Saat Ini**: Belum dikonfigurasi keystore release; wajib disiapkan saat menuju distribusi produksi.
+- **Aturan Pencegahan**: Jangan merilis build produksi sebelum mengganti `signingConfig` release dengan keystore resmi.
+
+### BUG-004 — Manual Restore Stroke (`isRestore = true`) Tidak Aktif Saat Ekspor Multi-Frame
+- **Tanggal**: 2026-12-08
+- **Status**: Open (Known Limitation)
+- **Area / File**: [lib/services/sticker_renderer.dart](../lib/services/sticker_renderer.dart) (`renderAllExportFrames`)
+- **Gejala**: Coretan mode *Pulihkan* (`EraserStroke(isRestore: true)`) terlihat saat preview di kanvas (karena `EditorScreen` mengirim `originalUncutImage`), namun tidak memulihkan piksel pada hasil ekspor sumber multi-frame (Video/GIF).
+- **Akar Masalah**: Pada cabang `doc.isMultiFrameSource` di `renderAllExportFrames`, pemanggilan `renderDocumentFrame(...)` tidak meneruskan parameter `originalUncutImage` (berbeda dengan cabang single-image).
+- **Solusi / Status Saat Ini**: Belum diperbaiki; untuk multi-frame, `uiImg` adalah frame sumber yang belum dipotong ML Kit/Magic Wand sehingga hanya stroke hapus (`dstOut`) yang relevan kecuali diperlukan restore bertahap.
+- **Aturan Pencegahan**: Setiap menyentuh `StickerRenderer` atau `StickerCanvasView`, pastikan perilaku preview dan ekspor tetap simetris untuk mode single-frame maupun multi-frame.
+
+### BUG-005 — Slider Ketebalan Outline Tidak Masuk Undo Stack & Beda Jumlah Ring Preview vs Export
+- **Tanggal**: 2026-12-08 (Diperbarui: 2026-12-09)
+- **Status**: Fixed (Undo Slider) / Workaround (Ring Preview 12 vs Export 16 arah)
+- **Area / File**: [lib/screens/editor_screen.dart](../lib/screens/editor_screen.dart) (`_handleOutlineWidthChanged`, `_handleOutlineWidthChangeEnd`), [lib/widgets/editor_tool_panels.dart](../lib/widgets/editor_tool_panels.dart), [lib/widgets/sticker_canvas_view.dart](../lib/widgets/sticker_canvas_view.dart), [lib/services/sticker_renderer.dart](../lib/services/sticker_renderer.dart) (`drawSilhouetteOutline`)
+- **Gejala**: Sebelumnya mengubah ketebalan outline tidak bisa di-Undo (sedangkan warna outline masuk Undo), dan tepi outline tebal (`> 10px`) tampak sedikit lebih halus pada hasil ekspor dibanding preview live.
+- **Akar Masalah**: `onOutlineWidthChanged` hanya memanggil `setState` langsung tanpa `onChangeEnd`; preview menggambar 12 arah (1 ring) untuk performa 60fps, sedangkan ekspor memakai 16 arah dan 2 ring bila `outlineWidth > 10`.
+- **Solusi / Status Saat Ini**: **Undo slider sudah diperbaiki (`Fixed`)**: `_outlineDragStartDoc` menyimpan state awal saat mulai geser (`onChanged`), lalu `_handleOutlineWidthChangeEnd` (`Slider.onChangeEnd`) mendorong snapshot awal tersebut ke `_undoStack`. Perbedaan 12 arah preview vs 16 arah ekspor tetap dipertahankan demi performa real-time.
+- **Aturan Pencegahan**: Untuk kontrol slider yang memperbarui `EditorDocument`, pisahkan preview saat geser (`setState`) dan commit snapshot awal ke `_undoStack` saat gesture selesai (`onChangeEnd`).
+
+### BUG-006 — File Frame & Audio Sisa (Orphan) Saat Hapus Satu Stiker
+- **Tanggal**: 2026-12-08
+- **Status**: Open
+- **Area / File**: [lib/services/storage_service.dart](../lib/services/storage_service.dart) (`deleteStickerFromPack`)
+- **Gejala**: Menghapus satu stiker dari pack hanya menghapus file `.webp`, sementara file frame persisten `stk_<id>_f*.png` dan salinan audio `stk_<id>_audio.*` masih tertinggal di folder pack.
+- **Akar Masalah**: `deleteStickerFromPack` baru menghapus `File('${packDir.path}/${target.imageFile}')` (pembersihan total direktori hanya terjadi di `deletePack`).
+- **Solusi / Status Saat Ini**: Masih meninggalkan file orphan sampai satu pack penuh dihapus.
+- **Aturan Pencegahan**: Saat mengubah struktur aset per-stiker di `StickerItem`, pastikan fungsi hapus tunggal ikut membersihkan seluruh file turunannya (`renderedFramePaths`, `previewPngPath`, `audioPath`).
+
+### BUG-007 — File Sementara `transcoded_*.m4a` Tertinggal Setelah Muxing MP4
+- **Tanggal**: 2026-12-08
+- **Status**: Open
+- **Area / File**: [android/app/src/main/kotlin/com/stikerku/stikerku/VideoMediaHelper.kt](../android/app/src/main/kotlin/com/stikerku/stikerku/VideoMediaHelper.kt) (`ensureAacM4a`)
+- **Gejala**: Setiap berbagi klip MP4 dengan audio non-AAC, file `transcoded_<ts>.m4a` menumpuk di folder `exports/`.
+- **Akar Masalah**: `ensureAacM4a` menulis file `.m4a` hasil transcode ke `File(outputPath).parentFile` (`exports/`), namun `createLoopingMp4WithAudio` tidak menghapus file sementara tersebut di blok `finally`.
+- **Solusi / Status Saat Ini**: File sementara tetap ada setelah muxing selesai.
+- **Aturan Pencegahan**: Setiap membuat file perantara di pipeline media native (`VideoMediaHelper`/`WebpEncoder`), catat path sementara dan hapus di blok `finally` bila berbeda dari `audioPath` asli.
+
+### BUG-008 — `flutter pub get` & `flutter test` Gagal di Lingkungan Proxy Lokal (TLS `dartdev_aot` & WebSocket `NO_PROXY`)
+- **Tanggal**: 2026-12-09
+- **Status**: Fixed (Workaround Environment)
+- **Area / File**: Toolchain Dart/Flutter (`D:\App\flutter`), environment proxy sandbox
+- **Gejala**: `flutter pub get` gagal `Got TLS error trying to find package ... at https://pub.dev`, dan `flutter test` gagal `WebSocketException: Connection to 'http://127.0.0.1:...#' was not upgraded to websocket, HTTP status code: 403`.
+- **Akar Masalah**: (1) `flutter.bat` dan `dart.exe` tidak meneruskan `--root-certs-file` ke `dartdev_aot.dart.snapshot` saat memakai sertifikat proxy (`$env:SSL_CERT_FILE`); (2) `HTTP_PROXY`/`HTTPS_PROXY` lokal mencegat trafik loopback `127.0.0.1` milik `flutter_tester.exe` bila `NO_PROXY` kosong.
+- **Solusi / Status Saat Ini**: Gunakan `dartaotruntime.exe --root-certs-file="$env:SSL_CERT_FILE" ...dartdev_aot.dart.snapshot pub get` untuk mengisi `D:\App\pub-cache`, lalu set `NO_PROXY=127.0.0.1,localhost` saat menjalankan `flutter --no-version-check analyze --no-pub` dan `flutter --no-version-check test --no-pub`.
+- **Aturan Pencegahan**: Jika bekerja di terminal ber-proxy lokal, selalu set `NO_PROXY=127.0.0.1,localhost` sebelum `flutter test` agar WebSocket test runner tidak diarahkan ke proxy.
+
+### BUG-009 — Floating Quick-Action Bar Kanvas Tertunda/Kalah Arena Gesture `onDoubleTap`
+- **Tanggal**: 2026-12-09
+- **Status**: Fixed
+- **Area / File**: [lib/widgets/sticker_canvas_view.dart](../lib/widgets/sticker_canvas_view.dart) (`StickerCanvasView.build`)
+- **Gejala**: Tombol cepat **Edit / Duplikat / Hapus** pada `StickerCanvasView` tidak langsung terpicu saat ditekan (tertangkap oleh widget test `EditorScreen` ketika tombol `canvas_quick_delete` ditekan dan layer masih ada).
+- **Akar Masalah**: Widget overlay `showQuickBar` diletakkan *di dalam* anak `GestureDetector` kanvas yang memiliki `onDoubleTap` dan `onScaleStart`, sehingga tap tombol bersaing dengan arena gesture kanvas (dan menunggu timeout double-tap `300ms`).
+- **Solusi / Status Saat Ini**: Memindahkan `GestureDetector` ke dalam `Stack` agar hanya membungkus dua layer `CustomPaint` kanvas, sementara `showQuickBar` dan banner Magic Wand berada sebagai sibling di atasnya.
+- **Aturan Pencegahan**: Jangan pernah membungkus tombol overlay (`InkWell`/`IconButton`) di dalam `GestureDetector` parent yang mendaftarkan `onDoubleTap` atau `onScaleStart`; pisahkan di layer `Stack` yang sejajar.
+
+### BUG-010 — Build APK Gagal/Macet Akibat Path `.flutter-plugins-dependencies` Linux, Disk `C:` Penuh oleh NDK 28, & `-Xmx8G`
+- **Tanggal**: 2026-12-09
+- **Status**: Fixed
+- **Area / File**: [android/local.properties](../android/local.properties), [android/gradle.properties](../android/gradle.properties), `.flutter-plugins-dependencies`
+- **Gejala**: (1) Gradle gagal menemukan plugin `D:\home\antigravity\.pub-cache\...`; (2) AGP gagal memasang `ndk;28.2.13676358` dengan `IOException: There is not enough space on the disk` di drive `C:`; (3) Daemon Gradle bersetelan `-Xmx8G -XX:MaxMetaspaceSize=4G` mengalami tekanan memori dan macet saat `assembleRelease` pada mesin 11.8 GB RAM.
+- **Akar Masalah**: `.flutter-plugins-dependencies` terbawa dari arsip Linux dan tidak ter-update oleh `dartaotruntime ... pub get` saja; AGP mengunduh NDK 28 (>1.5 GB) ke `C:\Users\RIZIQ\AppData\Local\Android\Sdk` saat `C:` hanya tersisa ~1.3 GB; heap JVM `-Xmx8G` terlalu agresif untuk kapasitas RAM host.
+- **Solusi / Status Saat Ini**: Menjalankan `flutter pub get --offline` untuk meregenerasi `.flutter-plugins-dependencies` ke `D:\App\pub-cache`; memindahkan `GRADLE_USER_HOME` ke `D:\App\gradle-home` dan komponen inti Android SDK ke `D:\App\AndroidSdk` (`ANDROID_HOME` & `sdk.dir` diperbarui); menurunkan `org.gradle.jvmargs` menjadi `-Xmx4G -XX:MaxMetaspaceSize=1G`. Hasilnya `flutter build apk --release --no-pub` selesai sukses menghasilkan `app-release.apk` (`83.02 MB`).
+- **Aturan Pencegahan**: Saat memindahkan projek Flutter dari arsip OS lain, selalu jalankan `flutter pub get --offline` sebelum build Gradle; arahkan `GRADLE_USER_HOME` dan `ANDROID_HOME` ke drive berkapasitas besar, dan sesuaikan `-Xmx` Gradle agar ≤ 35–40% RAM total.

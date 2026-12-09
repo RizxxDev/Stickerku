@@ -1,0 +1,49 @@
+name: stikerku
+description: "StikerKu — Aplikasi pembuat stiker WhatsApp (No Audio, With Audio, dan Stiker Bergerak) dengan editor foto lengkap."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  image_picker: ^1.2.4
+  file_picker: ^13.4.1
+  image: ^4.13.1
+  path_provider: ^2.1.6
+  shared_preferences: ^2.5.6
+  share_plus: ^13.3.1
+  permission_handler: ^13.0.2
+  record: ^7.2.0
+  audioplayers: ^6.8.1
+  google_mlkit_selfie_segmentation: ^1.0.3
+  video_player: ^2.14.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: CabinetGrotesk
+      fonts:
+        - asset: assets/fonts/CabinetGrotesk-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/CabinetGrotesk-Extrabold.ttf
+          weight: 800
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/PlusJakartaSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/PlusJakartaSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/PlusJakartaSans-Bold.ttf
+          weight: 700

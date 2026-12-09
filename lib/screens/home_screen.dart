@@ -1,0 +1,949 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../models/editor_layer.dart';
+import '../models/sticker_item.dart';
+import '../models/sticker_pack.dart';
+import '../models/sticker_type.dart';
+import '../services/audio_service.dart';
+import '../services/sticker_renderer.dart';
+import '../services/storage_service.dart';
+import '../services/theme_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/checkerboard_painter.dart';
+import '../widgets/media_source_sheet.dart';
+import '../widgets/whatsapp_export_helper.dart';
+import 'editor_screen.dart';
+import 'pack_detail_screen.dart';
+import 'video_trim_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  final StorageService storage;
+  final ThemeController? themeController;
+
+  const HomeScreen({
+    super.key,
+    this.storage = const StorageService(),
+    this.themeController,
+  });
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final _imagePicker = ImagePicker();
+  final _audioService = AudioService();
+  final _searchCtrl = TextEditingController();
+
+  List<StickerPack> _packs = [];
+  String? _rootDirPath;
+  bool _isLoading = true;
+  HomeFilter _activeFilter = HomeFilter.all;
+  String _searchQuery = '';
+  String? _playingStickerId;
+  StreamSubscription<PlayerState>? _playerSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _playerSub = _audioService.onPlayerStateChanged.listen((state) {
+      if (!mounted) return;
+      if (state != PlayerState.playing) {
+        setState(() => _playingStickerId = null);
+      }
+    });
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    final root = await widget.storage.getRootDir();
+    final packs = await widget.storage.loadPacks();
+    if (!mounted) return;
+    setState(() {
+      _rootDirPath = root.path;
+      _packs = packs;
+      _isLoading = false;
+    });
+  }
+
+  List<StickerPack> get _filteredPacks {
+    final query = _searchQuery.trim().toLowerCase();
+    return _packs.where((pack) {
+      final matchesFilter = switch (_activeFilter) {
+        HomeFilter.all => true,
+        HomeFilter.noAudio =>
+          !pack.isAnimated &&
+              pack.stickers.any((s) => s.type == StickerType.noAudio),
+        HomeFilter.withAudio => pack.stickers.any((s) => s.hasAudio),
+        HomeFilter.animated => pack.isAnimated,
+      };
+      if (!matchesFilter) return false;
+      if (query.isEmpty) return true;
+      return pack.name.toLowerCase().contains(query) ||
+          pack.author.toLowerCase().contains(query);
+    }).toList();
+  }
+
+  Future<void> _startCreateStickerFlow({String? targetPackId}) async {
+    final targetPackName = targetPackId == null
+        ? null
+        : _packs
+            .where((p) => p.identifier == targetPackId)
+            .firstOrNull
+            ?.name;
+
+    final choice = await MediaSourceSheet.show(
+      context,
+      targetPackName: targetPackName,
+    );
+    if (choice == null || !mounted) return;
+    await _handleMediaSourceChoice(choice, targetPackId: targetPackId);
+  }
+
+  Future<void> _handleMediaSourceChoice(
+    MediaSourceChoice choice, {
+    String? targetPackId,
+  }) async {
+    try {
+      switch (choice) {
+        case MediaSourceChoice.galleryPhoto:
+          final xFile = await _imagePicker.pickImage(
+            source: ImageSource.gallery,
+            maxWidth: 1600,
+            maxHeight: 1600,
+          );
+          if (xFile == null || !mounted) return;
+          await _openEditor(
+            EditorDocument(sourceFramePaths: [xFile.path]),
+            targetPackId: targetPackId,
+          );
+          break;
+
+        case MediaSourceChoice.cameraPhoto:
+          final xFile = await _imagePicker.pickImage(
+            source: ImageSource.camera,
+            maxWidth: 1600,
+            maxHeight: 1600,
+          );
+          if (xFile == null || !mounted) return;
+          await _openEditor(
+            EditorDocument(sourceFramePaths: [xFile.path]),
+            targetPackId: targetPackId,
+          );
+          break;
+
+        case MediaSourceChoice.galleryVideo:
+          final xFile = await _imagePicker.pickVideo(
+            source: ImageSource.gallery,
+            maxDuration: const Duration(minutes: 2),
+          );
+          if (xFile == null || !mounted) return;
+          final result = await Navigator.push<Object?>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => VideoTrimScreen(
+                videoPath: xFile.path,
+                targetPackId: targetPackId,
+              ),
+            ),
+          );
+          await _handleFlowResult(result);
+          break;
+
+        case MediaSourceChoice.galleryGif:
+          final file = await FilePicker.pickFile(
+            dialogTitle: 'Pilih File GIF',
+            type: FileType.custom,
+            allowedExtensions: const ['gif'],
+          );
+          if (file == null || file.path == null || !mounted) return;
+          await _openGifInEditor(file.path!, targetPackId: targetPackId);
+          break;
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal membuka media: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openGifInEditor(String gifPath, {String? targetPackId}) async {
+    final tokens = AppTheme.tokens(context);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        backgroundColor: tokens.surfaceCard,
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: AppSpacing.lg),
+            Expanded(
+              child: Text(
+                'Memuat frame GIF...',
+                style: TextStyle(color: tokens.textPrimary),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final outDir =
+          '${tempDir.path}/gif_${DateTime.now().millisecondsSinceEpoch}';
+      final decoded = await StickerRenderer.decodeGifToFrames(
+        gifPath: gifPath,
+        outputDir: outDir,
+      );
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+      if (decoded.framePaths.isEmpty || !mounted) return;
+
+      await _openEditor(
+        EditorDocument(
+          sourceFramePaths: decoded.framePaths,
+          sourceFrameDurationMs: decoded.frameDurationMs,
+        ),
+        targetPackId: targetPackId,
+      );
+    } catch (e) {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal membaca GIF: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openEditor(
+    EditorDocument doc, {
+    String? targetPackId,
+  }) async {
+    final result = await Navigator.push<Object?>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EditorScreen(
+          initialDocument: doc,
+          targetPackId: targetPackId,
+        ),
+      ),
+    );
+    await _handleFlowResult(result);
+  }
+
+  Future<void> _handleFlowResult(Object? result) async {
+    if (EditorFlowResult.didSave(result)) {
+      await _loadData();
+    }
+    final nextPackId = EditorFlowResult.nextPackId(result);
+    if (nextPackId != null && mounted) {
+      await _startCreateStickerFlow(targetPackId: nextPackId);
+    }
+  }
+
+  Future<void> _togglePlayStickerAudio(StickerItem item) async {
+    if (!item.hasAudio) return;
+    HapticFeedback.selectionClick();
+    if (_playingStickerId == item.id) {
+      await _audioService.stopPlayback();
+      setState(() => _playingStickerId = null);
+    } else {
+      setState(() => _playingStickerId = item.id);
+      await _audioService.playAudio(item.audioPath!);
+    }
+  }
+
+  Future<void> _handleAddPackToWhatsApp(StickerPack pack) async {
+    HapticFeedback.lightImpact();
+    final res = await WhatsAppExportHelper.addPackWithFlexibleFlow(
+      context: context,
+      pack: pack,
+      storage: widget.storage,
+    );
+    if (res.updatedPack != null) {
+      await _loadData();
+    }
+    if (res.wantsAddMore && mounted) {
+      await _startCreateStickerFlow(targetPackId: pack.identifier);
+    }
+  }
+
+  @override
+  void dispose() {
+    _playerSub?.cancel();
+    _searchCtrl.dispose();
+    _audioService.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppTheme.tokens(context);
+    final textTheme = Theme.of(context).textTheme;
+    final packs = _filteredPacks;
+    final totalStickers =
+        _packs.fold<int>(0, (sum, p) => sum + p.stickerCount);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(
+          children: [
+            ExcludeSemantics(
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      StikerKuTokens.dark.emeraldBright,
+                      StikerKuTokens.dark.emeraldDim,
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                ),
+                child: const Icon(
+                  Icons.mood_rounded,
+                  color: Color(0xFF04200E),
+                  size: 22,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'StikerKu',
+                    style: textTheme.headlineSmall?.copyWith(
+                      fontSize: 20,
+                      height: 1.05,
+                    ),
+                  ),
+                  Text(
+                    'Pembuat Stiker WhatsApp',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: tokens.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          if (totalStickers > 0)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceCard,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: tokens.borderSubtle),
+                  ),
+                  child: Text(
+                    '$totalStickers Stiker',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: tokens.emeraldBright,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (widget.themeController != null)
+            ValueListenableBuilder<ThemeMode>(
+              valueListenable: widget.themeController!,
+              builder: (context, _, _) {
+                final ctrl = widget.themeController!;
+                return IconButton(
+                  key: const Key('home_theme_toggle_btn'),
+                  tooltip: 'Ganti Tema (${ctrl.modeLabel})',
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    ctrl.cycleMode();
+                  },
+                  icon: Icon(ctrl.modeIcon),
+                );
+              },
+            ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildQuickCreateStrip(tokens, textTheme),
+            if (_packs.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.xs,
+                  AppSpacing.lg,
+                  AppSpacing.xs,
+                ),
+                child: TextField(
+                  key: const Key('home_search_input'),
+                  controller: _searchCtrl,
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Cari nama pack atau author...',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Bersihkan pencarian',
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          )
+                        : null,
+                  ),
+                ),
+              ),
+            ],
+            SizedBox(
+              height: 54,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.lg,
+                  vertical: 6,
+                ),
+                itemCount: HomeFilter.values.length,
+                separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.sm),
+                itemBuilder: (_, idx) {
+                  final filter = HomeFilter.values[idx];
+                  final selected = _activeFilter == filter;
+                  return ChoiceChip(
+                    key: Key('home_filter_${filter.name}'),
+                    label: Text(filter.label),
+                    selected: selected,
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _activeFilter = filter);
+                    },
+                  );
+                },
+              ),
+            ),
+            Expanded(
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : packs.isEmpty
+                      ? _buildEmptyState(tokens, textTheme)
+                      : RefreshIndicator(
+                          onRefresh: _loadData,
+                          child: ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(
+                              AppSpacing.lg,
+                              AppSpacing.sm,
+                              AppSpacing.lg,
+                              108,
+                            ),
+                            itemCount: packs.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 14),
+                            itemBuilder: (_, idx) =>
+                                _buildPackCard(packs[idx], tokens, textTheme),
+                          ),
+                        ),
+            ),
+          ],
+        ),
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        key: const Key('home_add_sticker_fab'),
+        onPressed: () {
+          HapticFeedback.lightImpact();
+          _startCreateStickerFlow();
+        },
+        icon: const Icon(Icons.add_rounded, size: 26),
+        label: const Text('Buat Stiker'),
+      ),
+    );
+  }
+
+  Widget _buildQuickCreateStrip(StikerKuTokens tokens, TextTheme textTheme) {
+    final camColor = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0277BD);
+
+    final items = [
+      (
+        key: const Key('home_quick_create_photo'),
+        icon: Icons.photo_library_rounded,
+        label: 'Foto',
+        color: tokens.emerald,
+        choice: MediaSourceChoice.galleryPhoto,
+      ),
+      (
+        key: const Key('home_quick_create_camera'),
+        icon: Icons.camera_alt_rounded,
+        label: 'Kamera',
+        color: camColor,
+        choice: MediaSourceChoice.cameraPhoto,
+      ),
+      (
+        key: const Key('home_quick_create_video'),
+        icon: Icons.movie_creation_rounded,
+        label: 'Video',
+        color: tokens.animatedViolet,
+        choice: MediaSourceChoice.galleryVideo,
+      ),
+      (
+        key: const Key('home_quick_create_gif'),
+        icon: Icons.gif_box_rounded,
+        label: 'GIF',
+        color: tokens.audioAmber,
+        choice: MediaSourceChoice.galleryGif,
+      ),
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.sm,
+        AppSpacing.lg,
+        AppSpacing.xs,
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: 'Buat stiker dari ${items[i].label}',
+                child: Material(
+                  color: tokens.surfaceCard,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  child: InkWell(
+                    key: items[i].key,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      _handleMediaSourceChoice(items[i].choice);
+                    },
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 56),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        border: Border.all(color: tokens.borderSubtle),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(items[i].icon, color: items[i].color, size: 22),
+                          const SizedBox(height: 4),
+                          Text(
+                            items[i].label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelSmall?.copyWith(
+                              color: tokens.textPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(StikerKuTokens tokens, TextTheme textTheme) {
+    final isSearching = _searchQuery.trim().isNotEmpty;
+    final isFiltered = _activeFilter != HomeFilter.all;
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xxl,
+          vertical: AppSpacing.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 88,
+              height: 88,
+              decoration: BoxDecoration(
+                color: tokens.surfaceCard,
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(color: tokens.borderSubtle, width: 1.5),
+              ),
+              child: Icon(
+                (isFiltered || isSearching)
+                    ? Icons.filter_list_off_rounded
+                    : Icons.auto_awesome_mosaic_rounded,
+                size: 40,
+                color: tokens.emerald,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            Text(
+              isSearching
+                  ? 'Pack "$_searchQuery" Tidak Ditemukan'
+                  : (isFiltered
+                      ? 'Belum Ada Stiker "${_activeFilter.label}"'
+                      : 'Yuk Buat Stiker WA Pertamamu!'),
+              textAlign: TextAlign.center,
+              style: textTheme.headlineSmall,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              (isFiltered || isSearching)
+                  ? 'Coba bersihkan pencarian atau pilih filter "Semua" untuk melihat semua pack.'
+                  : 'Pilih Foto, Kamera, Video, atau GIF di atas untuk membuat stiker No Audio, With Audio, atau Bergerak.',
+              textAlign: TextAlign.center,
+              style: textTheme.bodyMedium?.copyWith(
+                color: tokens.textSecondary,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.xl),
+            if (isFiltered || isSearching)
+              OutlinedButton.icon(
+                onPressed: () {
+                  _searchCtrl.clear();
+                  setState(() {
+                    _searchQuery = '';
+                    _activeFilter = HomeFilter.all;
+                  });
+                },
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Tampilkan Semua Pack'),
+              )
+            else ...[
+              ElevatedButton.icon(
+                key: const Key('home_empty_cta_btn'),
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  _startCreateStickerFlow();
+                },
+                icon: const Icon(Icons.add_photo_alternate_rounded),
+                label: const Text('Buat Stiker Pertamamu'),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                alignment: WrapAlignment.center,
+                children: [
+                  _CapabilityBadge(
+                    icon: Icons.image_rounded,
+                    label: 'No Audio',
+                    color: tokens.emeraldBright,
+                  ),
+                  _CapabilityBadge(
+                    icon: Icons.graphic_eq_rounded,
+                    label: 'With Audio',
+                    color: tokens.audioAmber,
+                  ),
+                  _CapabilityBadge(
+                    icon: Icons.animation_rounded,
+                    label: 'Bergerak',
+                    color: tokens.animatedViolet,
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPackCard(
+    StickerPack pack,
+    StikerKuTokens tokens,
+    TextTheme textTheme,
+  ) {
+    final previewItems = pack.stickers.take(4).toList();
+    final progress = (pack.stickerCount / StickerPack.minWhatsAppStickers)
+        .clamp(0.0, 1.0);
+
+    return Material(
+      color: tokens.surfaceCard,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      child: InkWell(
+        onTap: () async {
+          HapticFeedback.selectionClick();
+          final changed = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => PackDetailScreen(
+                pack: pack,
+                storage: widget.storage,
+                onAddMoreSticker: (id) =>
+                    _startCreateStickerFlow(targetPackId: id),
+              ),
+            ),
+          );
+          if (changed == true) {
+            await _loadData();
+          }
+        },
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: Container(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: tokens.borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          pack.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Author by ${pack.author} • ${pack.stickerCount}/30 stiker',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  ElevatedButton.icon(
+                    onPressed: () => _handleAddPackToWhatsApp(pack),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: const Icon(Icons.add_to_photos_rounded, size: 18),
+                    label: const Text('Add WA'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _CapabilityBadge(
+                    icon: pack.isAnimated
+                        ? Icons.animation_rounded
+                        : Icons.image_rounded,
+                    label: pack.isAnimated ? 'Bergerak' : 'Statis',
+                    color: pack.isAnimated
+                        ? tokens.animatedViolet
+                        : tokens.emeraldBright,
+                  ),
+                  if (pack.hasAudioStickers)
+                    _CapabilityBadge(
+                      icon: Icons.volume_up_rounded,
+                      label: 'With Audio',
+                      color: tokens.audioAmber,
+                    ),
+                  _CapabilityBadge(
+                    icon: pack.isReadyForWhatsApp
+                        ? Icons.verified_rounded
+                        : Icons.hourglass_bottom_rounded,
+                    label: pack.isReadyForWhatsApp
+                        ? 'Siap ke WA'
+                        : '${pack.stickerCount}/3 Min WA',
+                    color: pack.isReadyForWhatsApp
+                        ? tokens.emeraldBright
+                        : tokens.textSecondary,
+                  ),
+                ],
+              ),
+              if (!pack.isReadyForWhatsApp) ...[
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 6,
+                    backgroundColor: tokens.surfaceElevated,
+                    valueColor: AlwaysStoppedAnimation<Color>(tokens.emerald),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Tambah ${pack.missingForWhatsApp} stiker lagi untuk ekspor WhatsApp tanpa placeholder',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: tokens.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              if (previewItems.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.md),
+                SizedBox(
+                  height: 78,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: previewItems.length,
+                    separatorBuilder: (_, _) =>
+                        const SizedBox(width: AppSpacing.sm),
+                    itemBuilder: (_, idx) {
+                      final item = previewItems[idx];
+                      final path = item.previewPngPath != null &&
+                              File(item.previewPngPath!).existsSync()
+                          ? item.previewPngPath!
+                          : (_rootDirPath != null
+                              ? '$_rootDirPath/${pack.identifier}/${item.imageFile}'
+                              : null);
+                      final isPlaying = _playingStickerId == item.id;
+                      return Semantics(
+                        button: item.hasAudio,
+                        label: item.hasAudio
+                            ? '${item.name}. Ketuk untuk ${isPlaying ? "hentikan" : "putar"} audio'
+                            : item.name,
+                        child: GestureDetector(
+                          onTap: item.hasAudio
+                              ? () => _togglePlayStickerAudio(item)
+                              : null,
+                          child: Container(
+                            width: 78,
+                            height: 78,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(AppRadius.md),
+                              border: Border.all(color: tokens.borderSubtle),
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(13),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  CustomPaint(
+                                    painter:
+                                        CheckerboardPainter.forTokens(tokens),
+                                  ),
+                                  if (path != null && File(path).existsSync())
+                                    Padding(
+                                      padding: const EdgeInsets.all(4),
+                                      child: Image.file(
+                                        File(path),
+                                        fit: BoxFit.contain,
+                                      ),
+                                    ),
+                                  if (item.hasAudio)
+                                    Positioned(
+                                      bottom: 4,
+                                      right: 4,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(5),
+                                        decoration: BoxDecoration(
+                                          color: tokens.audioAmber,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          isPlaying
+                                              ? Icons.stop_rounded
+                                              : Icons.volume_up_rounded,
+                                          size: 13,
+                                          color: tokens.onAudioAmber,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CapabilityBadge extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _CapabilityBadge({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: textTheme.labelSmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
