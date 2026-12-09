@@ -757,10 +757,23 @@ void main() {
         'connected': false,
         'userJid': '628123456789@s.whatsapp.net',
         'userName': 'Rizxx',
+        'lastError': '',
       });
       expect(st.isPaired, isTrue);
       expect(st.isConnected, isFalse);
       expect(st.userName, 'Rizxx');
+      expect(st.lastError, isNull);
+
+      final stErr = WaNativeStatus.fromJson({
+        'status': 'unpaired',
+        'paired': false,
+        'connected': false,
+        'lastError': 'timeout',
+        'logs': ['10:00:00 [WA] Bridge siap', '10:00:02 [WA] PairError: timeout'],
+      });
+      expect(stErr.lastError, 'timeout');
+      expect(stErr.logs.length, 2);
+      expect(stErr.logs.first, contains('Bridge siap'));
 
       final sendRes = WaNativeSendResult.fromJson({
         'ok': true,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -63,7 +64,8 @@ class SoundStickerWaSheet extends StatefulWidget {
   State<SoundStickerWaSheet> createState() => _SoundStickerWaSheetState();
 }
 
-class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
+class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
+    with WidgetsBindingObserver {
   final _pairPhoneCtrl = TextEditingController();
   final _targetPhoneCtrl = TextEditingController();
 
@@ -77,6 +79,7 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
   String? _pairingCode;
   String? _bridgeError;
   String? _bridgeSuccess;
+  Timer? _pairPollTimer;
 
   // Offline gallery state
   bool _isPreparingGallery = false;
@@ -89,9 +92,38 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (!widget.skipAutoPrepare) {
       _loadSavedSettingsAndCheck();
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _pairingCode != null &&
+        _waStatus?.isPaired != true) {
+      _checkBridgeStatus(silent: true);
+    }
+  }
+
+  void _startPairingPoll() {
+    _pairPollTimer?.cancel();
+    _pairPollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted ||
+          _pairingCode == null ||
+          _waStatus?.isPaired == true) {
+        _pairPollTimer?.cancel();
+        _pairPollTimer = null;
+        return;
+      }
+      _checkBridgeStatus(silent: true);
+    });
+  }
+
+  void _stopPairingPoll() {
+    _pairPollTimer?.cancel();
+    _pairPollTimer = null;
   }
 
   Future<void> _loadSavedSettingsAndCheck() async {
@@ -103,27 +135,42 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
     await _checkBridgeStatus();
   }
 
-  Future<void> _checkBridgeStatus() async {
+  Future<void> _checkBridgeStatus({bool silent = false}) async {
     if (_isCheckingStatus) return;
-    setState(() {
+    if (!silent) {
+      setState(() {
+        _isCheckingStatus = true;
+        _bridgeError = null;
+      });
+    } else {
       _isCheckingStatus = true;
-      _bridgeError = null;
-    });
+    }
     try {
       final st = await NativeBridgeService.waBridgeGetStatus();
       if (!mounted) return;
+      final justPaired = st.isPaired && _waStatus?.isPaired != true;
       setState(() {
         _waStatus = st;
         _isCheckingStatus = false;
         if (st.isPaired) {
           _pairingCode = null;
+          _stopPairingPoll();
+        } else if (st.lastError != null && st.lastError!.isNotEmpty) {
+          _bridgeError = 'Pairing gagal: ${st.lastError}. Minta kode baru.';
+          _pairingCode = null;
+          _stopPairingPoll();
         }
       });
+      if (justPaired) {
+        HapticFeedback.mediumImpact();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isCheckingStatus = false;
-        _bridgeError = e.toString().replaceFirst('Exception: ', '');
+        if (!silent) {
+          _bridgeError = e.toString().replaceFirst('Exception: ', '');
+        }
       });
     }
   }
@@ -143,6 +190,7 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
       _bridgeSuccess = null;
       _pairingCode = null;
     });
+    _stopPairingPoll();
     try {
       final code = await NativeBridgeService.waBridgeRequestPairingCode(phone);
       if (!mounted) return;
@@ -151,6 +199,7 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
         _pairingCode = code;
         _isRequestingPair = false;
       });
+      _startPairingPoll();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -158,6 +207,21 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
         _bridgeError = e.toString().replaceFirst('Exception: ', '');
       });
     }
+  }
+
+  Future<void> _copyCodeAndOpenWhatsApp() async {
+    final code = _pairingCode;
+    if (code == null || code.isEmpty) return;
+    HapticFeedback.selectionClick();
+    await Clipboard.setData(ClipboardData(text: code));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Kode $code disalin! Tempel di WhatsApp → Perangkat Tertaut.'),
+        ),
+      );
+    }
+    await _openWhatsApp();
   }
 
   Future<void> _logoutBridge() async {
@@ -335,6 +399,8 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
 
   @override
   void dispose() {
+    _stopPairingPoll();
+    WidgetsBinding.instance.removeObserver(this);
     _pairPhoneCtrl.dispose();
     _targetPhoneCtrl.dispose();
     super.dispose();
@@ -581,14 +647,27 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
                     ],
                   ),
                   Text(
-                    'Buka WhatsApp → Perangkat Tertaut → Tautkan Perangkat → Tautkan dengan Nomor Telepon, lalu masukkan kode ini. Setelah terhubung, ketuk tombol segarkan (↻) di atas.',
+                    'Buka WhatsApp → Perangkat Tertaut → Tautkan Perangkat → Tautkan dengan Nomor Telepon, lalu tempel kode ini. Layanan sementara aktif di notifikasi agar koneksi tidak tertidur saat Anda pindah ke WhatsApp (otomatis mati begitu tertaut).',
                     style: textTheme.bodySmall,
                   ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: _checkBridgeStatus,
-                    icon: const Icon(Icons.verified_rounded, size: 18),
-                    label: const Text('Saya Sudah Masukkan Kode → Cek Status'),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          key: const Key('wa_copy_and_open_btn'),
+                          onPressed: _copyCodeAndOpenWhatsApp,
+                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                          label: const Text('Salin Kode & Buka WA'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'Cek Status Sekarang',
+                        onPressed: () => _checkBridgeStatus(),
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -605,6 +684,64 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet> {
               labelText: 'Nomor Tujuan (Opsional)',
               hintText: 'Kosongkan = kirim ke Chat Sendiri agar jadi Favorit',
               prefixIcon: Icon(Icons.person_rounded),
+            ),
+          ),
+        ],
+        if ((_waStatus?.logs.isNotEmpty ?? false)) ...[
+          const SizedBox(height: AppSpacing.sm),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              key: const Key('wa_diagnostic_logs_tile'),
+              tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              title: Text(
+                'Log Koneksi (Diagnostik)',
+                style: textTheme.labelMedium?.copyWith(
+                  color: tokens.textSecondary,
+                ),
+              ),
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: tokens.studioCanvasBg,
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    border: Border.all(color: tokens.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: _waStatus!.logs.join('\n')),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Log diagnostik disalin!'),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_all_rounded, size: 16),
+                          label: const Text('Salin Log'),
+                        ),
+                      ),
+                      SelectableText(
+                        _waStatus!.logs.join('\n'),
+                        style: textTheme.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ],

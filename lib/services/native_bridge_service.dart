@@ -52,6 +52,8 @@ class WaNativeStatus {
   final String? userName;
   final int cooldownSec;
   final int rateLimitSec;
+  final String? lastError;
+  final List<String> logs;
 
   const WaNativeStatus({
     required this.status,
@@ -61,12 +63,16 @@ class WaNativeStatus {
     this.userName,
     this.cooldownSec = 0,
     this.rateLimitSec = 0,
+    this.lastError,
+    this.logs = const [],
   });
 
   bool get isPaired => paired || connected;
   bool get isConnected => connected;
 
   factory WaNativeStatus.fromJson(Map<String, dynamic> json) {
+    final rawErr = json['lastError']?.toString();
+    final rawLogs = json['logs'] as List<dynamic>?;
     return WaNativeStatus(
       status: json['status']?.toString() ?? 'unpaired',
       paired: json['paired'] == true,
@@ -75,6 +81,8 @@ class WaNativeStatus {
       userName: json['userName']?.toString(),
       cooldownSec: (json['cooldownSec'] as num?)?.toInt() ?? 0,
       rateLimitSec: (json['rateLimitSec'] as num?)?.toInt() ?? 0,
+      lastError: (rawErr != null && rawErr.isNotEmpty) ? rawErr : null,
+      logs: rawLogs?.map((e) => e.toString()).toList() ?? const [],
     );
   }
 }

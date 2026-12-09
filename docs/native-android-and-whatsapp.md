@@ -25,7 +25,7 @@ Dikelola di sisi Flutter oleh [NativeBridgeService](../lib/services/native_bridg
 | `extractVideoTimelineThumbnails` | `videoPath`, `count` (`10`), `outputDir` | `List<String>` | Membuat strip thumbnail `96×96` JPEG untuk timeline ala CapCut. |
 | `extractVideoFrames` | `videoPath`, `startMs`, `endMs`, `fps` (default `10`), `outputDir`, `fitMode` (`crop`/`contain`) | `Map<String, Any>` | `INVALID_ARGS`, `EXTRACT_FRAMES_ERROR`. Mengembalikan `{framePaths, frameDurationMs, clipDurationMs}` hingga 10 detik. |
 | `waBridgeGetStatus` | — | `String` (JSON) | Membaca status pairing/koneksi `wa_bridge.aar` (`unpaired`/`paired_idle`/`connected`, `userJid`, `userName`). |
-| `waBridgeRequestPairingCode` | `phone` | `String` (`XXXX-XXXX`) | `PAIR_ERROR`. Pairing kode 8-digit langsung di HP (`PairClientChrome`, cooldown 60s). |
+| `waBridgeRequestPairingCode` | `phone` | `String` (`XXXX-XXXX`) | `PAIR_ERROR`. Pairing kode 8-digit langsung di HP (`PairClientChrome`, cooldown 60s), mengaktifkan [WaPairingService.kt](../android/app/src/main/kotlin/com/stikerku/stikerku/WaPairingService.kt) sementara agar socket tidak dibekukan OS saat pindah ke WhatsApp. |
 | `waBridgeLogout` | — | `bool` | `LOGOUT_ERROR`. Memutus tautan & menghapus `wa_session.db`. |
 | `waBridgeSendSoundSticker` | `webpPath`, `audioPath`, `packId`, `packName`, `publisher`, `emojis`, `durationMs`, `targetPhone` | `String` (JSON) | `SEND_SOUND_STICKER_ERROR`. Auto-konversi audio non-`.ogg` ke Opus 48 kHz mono lalu mengirim `audioStickerMessage` Field `134`. |
 | `extractAudioFromVideo` | `videoPath`, `startMs`, `endMs`, `outputPath` | `String?` | `INVALID_ARGS`, `EXTRACT_AUDIO_ERROR`. Mengembalikan `null` jika video tidak punya track audio. |

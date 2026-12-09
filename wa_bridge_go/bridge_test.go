@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
@@ -162,5 +163,50 @@ func TestBuildAudioStickerProtoRoundTrip(t *testing.T) {
 	if aud.GetMimetype() != "audio/ogg; codecs=opus" || aud.GetPTT() || aud.GetSeconds() != 3 {
 		t.Fatalf("unexpected AudioMessage fields: mime=%s ptt=%v sec=%d",
 			aud.GetMimetype(), aud.GetPTT(), aud.GetSeconds())
+	}
+}
+
+func TestGetStatusJSONIncludesLastError(t *testing.T) {
+	raw := GetStatusJSON()
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("GetStatusJSON returned invalid JSON: %v", err)
+	}
+	if _, ok := parsed["lastError"]; !ok {
+		t.Fatalf("expected lastError field in GetStatusJSON, got: %s", raw)
+	}
+	if _, ok := parsed["logs"]; !ok {
+		t.Fatalf("expected logs field in GetStatusJSON, got: %s", raw)
+	}
+}
+
+func TestInitSQLiteStoreAndLogs(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test_wa_session.db")
+	if err := Init(dbPath); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	t.Cleanup(func() {
+		mu.Lock()
+		if container != nil {
+			_ = container.Close()
+			container = nil
+		}
+		client = nil
+		storeDBPath = ""
+		initializedOnce = false
+		mu.Unlock()
+	})
+
+	raw := GetStatusJSON()
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("GetStatusJSON failed: %v", err)
+	}
+	if parsed["paired"] != false || parsed["status"] != "unpaired" {
+		t.Fatalf("expected unpaired initial status, got: %s", raw)
+	}
+	logs, ok := parsed["logs"].([]any)
+	if !ok || len(logs) == 0 {
+		t.Fatalf("expected non-empty logs after Init, got: %v", parsed["logs"])
 	}
 }

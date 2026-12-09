@@ -2,6 +2,7 @@ package wabridge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,9 @@ import (
 	_ "modernc.org/sqlite"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -24,8 +27,10 @@ import (
 
 const (
 	idleDisconnectDuration = 120 * time.Second
+	pairingIdleDuration    = 180 * time.Second
 	pairingCooldownDur     = 60 * time.Second
 	rateLimitBackoffDur    = 5 * time.Minute
+	maxLogEntries          = 30
 )
 
 var (
@@ -34,12 +39,66 @@ var (
 	container        *sqlstore.Container
 	client           *whatsmeow.Client
 	bridgeState      = "unpaired"
+	lastPairError    string
 	lastPairReqTime  time.Time
 	rateLimitUntil   time.Time
 	idleTimer        *time.Timer
 	connectedCondCh  chan struct{}
 	initializedOnce  bool
+
+	logMu   sync.Mutex
+	logRing []string
 )
+
+type ringLogger struct {
+	mod string
+}
+
+func newBridgeLogger(mod string) waLog.Logger {
+	return &ringLogger{mod: mod}
+}
+
+func (l *ringLogger) Warnf(msg string, args ...any) {
+	appendLog(fmt.Sprintf("%s [WARN/%s] %s", time.Now().Format("15:04:05"), l.mod, fmt.Sprintf(msg, args...)))
+}
+
+func (l *ringLogger) Errorf(msg string, args ...any) {
+	appendLog(fmt.Sprintf("%s [ERR/%s] %s", time.Now().Format("15:04:05"), l.mod, fmt.Sprintf(msg, args...)))
+}
+
+func (l *ringLogger) Infof(msg string, args ...any) {
+	appendLog(fmt.Sprintf("%s [INFO/%s] %s", time.Now().Format("15:04:05"), l.mod, fmt.Sprintf(msg, args...)))
+}
+
+func (l *ringLogger) Debugf(_ string, _ ...any) {}
+
+func (l *ringLogger) Sub(module string) waLog.Logger {
+	return &ringLogger{mod: l.mod + "/" + module}
+}
+
+func appendLog(line string) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	logRing = append(logRing, line)
+	if len(logRing) > maxLogEntries {
+		logRing = logRing[len(logRing)-maxLogEntries:]
+	}
+}
+
+func getLogsSnapshot() []string {
+	logMu.Lock()
+	defer logMu.Unlock()
+	if len(logRing) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(logRing))
+	copy(out, logRing)
+	return out
+}
+
+func logStage(msg string, args ...any) {
+	appendLog(fmt.Sprintf("%s [WA] %s", time.Now().Format("15:04:05"), fmt.Sprintf(msg, args...)))
+}
 
 // Init opens the local SQLite session store to check whether WhatsApp is already paired,
 // without opening any background WebSocket connection (on-demand only).
@@ -67,19 +126,30 @@ func Init(dbPath string) error {
 		container = nil
 	}
 
+	store.DeviceProps.Os = proto.String("Linux")
+	store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_CHROME.Enum()
+
 	storeDBPath = dbPath
 	if err := openStoreLocked(context.Background()); err != nil {
 		return err
 	}
 	initializedOnce = true
+	logStage("Bridge siap (status=%s)", bridgeState)
 	return nil
 }
 
 func openStoreLocked(ctx context.Context) error {
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", storeDBPath)
-	c, err := sqlstore.New(ctx, "sqlite", dsn, waLog.Noop)
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", storeDBPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return fmt.Errorf("gagal membuka database sesi WA: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+
+	c := sqlstore.NewWithDB(db, "sqlite", newBridgeLogger("DB"))
+	if err := c.Upgrade(ctx); err != nil {
+		_ = c.Close()
+		return fmt.Errorf("gagal inisialisasi tabel sesi WA: %w", err)
 	}
 	dev, err := c.GetFirstDevice(ctx)
 	if err != nil {
@@ -88,7 +158,7 @@ func openStoreLocked(ctx context.Context) error {
 	}
 
 	container = c
-	cli := whatsmeow.NewClient(dev, waLog.Noop)
+	cli := whatsmeow.NewClient(dev, newBridgeLogger("WM"))
 	attachEventHandler(cli)
 	client = cli
 
@@ -102,11 +172,13 @@ func openStoreLocked(ctx context.Context) error {
 
 func attachEventHandler(cli *whatsmeow.Client) {
 	cli.AddEventHandler(func(rawEvt any) {
-		switch rawEvt.(type) {
+		switch evt := rawEvt.(type) {
 		case *events.Connected:
+			logStage("Event: Connected")
 			mu.Lock()
 			if client == cli {
 				bridgeState = "connected"
+				lastPairError = ""
 				if connectedCondCh != nil {
 					close(connectedCondCh)
 					connectedCondCh = nil
@@ -115,13 +187,28 @@ func attachEventHandler(cli *whatsmeow.Client) {
 			}
 			mu.Unlock()
 		case *events.PairSuccess:
+			logStage("Event: PairSuccess (%s)", evt.ID.String())
 			mu.Lock()
 			if client == cli {
 				bridgeState = "connected"
+				lastPairError = ""
 				resetIdleTimerLocked()
 			}
 			mu.Unlock()
+		case *events.PairError:
+			errMsg := "Pairing ditolak oleh WhatsApp"
+			if evt.Error != nil {
+				errMsg = evt.Error.Error()
+			}
+			logStage("Event: PairError: %s", errMsg)
+			mu.Lock()
+			if client == cli {
+				lastPairError = errMsg
+				bridgeState = "unpaired"
+			}
+			mu.Unlock()
 		case *events.LoggedOut:
+			logStage("Event: LoggedOut (%s)", evt.Reason.String())
 			mu.Lock()
 			if client == cli {
 				bridgeState = "unpaired"
@@ -133,6 +220,7 @@ func attachEventHandler(cli *whatsmeow.Client) {
 			}
 			mu.Unlock()
 		case *events.Disconnected:
+			logStage("Event: Disconnected")
 			mu.Lock()
 			if client == cli {
 				if cli.Store != nil && cli.Store.ID != nil {
@@ -155,9 +243,13 @@ func stopIdleTimerLocked() {
 }
 
 func resetIdleTimerLocked() {
+	resetIdleTimerForLocked(idleDisconnectDuration)
+}
+
+func resetIdleTimerForLocked(d time.Duration) {
 	stopIdleTimerLocked()
 	activeClient := client
-	idleTimer = time.AfterFunc(idleDisconnectDuration, func() {
+	idleTimer = time.AfterFunc(d, func() {
 		mu.Lock()
 		if client == activeClient && activeClient != nil {
 			activeClient.Disconnect()
@@ -212,6 +304,8 @@ func GetStatusJSON() string {
 		"userName":     userName,
 		"cooldownSec":  cooldownSec,
 		"rateLimitSec": rateLimitSec,
+		"lastError":    lastPairError,
+		"logs":         getLogsSnapshot(),
 	}
 	b, _ := json.Marshal(payload)
 	return string(b)
@@ -279,48 +373,63 @@ func RequestPairingCode(phone string) (string, error) {
 
 	cli := client
 	bridgeState = "pairing"
+	lastPairError = ""
 	lastPairReqTime = now
 	mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	logStage("RequestPairingCode dimulai (%s)", normalized)
 
-	qrChan, _ := cli.GetQRChannel(ctx)
+	qrReady := make(chan struct{}, 1)
+	qrHandlerID := cli.AddEventHandler(func(evt any) {
+		if _, ok := evt.(*events.QR); ok {
+			select {
+			case qrReady <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer cli.RemoveEventHandler(qrHandlerID)
+
 	if err := cli.Connect(); err != nil {
+		logStage("Connect gagal: %v", err)
 		mu.Lock()
 		bridgeState = "unpaired"
+		lastPairError = err.Error()
 		mu.Unlock()
 		return "", fmt.Errorf("gagal menyambung ke server WhatsApp: %w", err)
 	}
 
-	// Wait until the login channel yields its first handshake item or timeout
-	if qrChan != nil {
-		select {
-		case <-qrChan:
-		case <-time.After(6 * time.Second):
-		case <-ctx.Done():
-			cli.Disconnect()
-			return "", errors.New("waktu koneksi pairing habis")
-		}
-	} else {
-		time.Sleep(1500 * time.Millisecond)
+	// Wait until the login channel emits its first QR handshake event (socket ready) or timeout
+	select {
+	case <-qrReady:
+		logStage("Handshake QR diterima, memanggil PairPhone...")
+	case <-time.After(6 * time.Second):
+		logStage("Handshake timeout 6s, mencoba PairPhone...")
 	}
 
-	code, err := cli.PairPhone(ctx, normalized, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	pairCtx, pairCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer pairCancel()
+
+	code, err := cli.PairPhone(pairCtx, normalized, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 	if err != nil {
+		logStage("PairPhone error: %v", err)
 		errLower := strings.ToLower(err.Error())
 		mu.Lock()
 		if strings.Contains(errLower, "rate-overlimit") || strings.Contains(errLower, "429") {
 			rateLimitUntil = time.Now().Add(rateLimitBackoffDur)
 		}
+		lastPairError = err.Error()
 		bridgeState = "unpaired"
 		mu.Unlock()
 		cli.Disconnect()
 		return "", fmt.Errorf("gagal meminta kode pairing: %w", err)
 	}
 
+	logStage("Kode pairing diterima; menjaga socket aktif 180s...")
+
+	// Keep WebSocket alive for 180 seconds so the user can switch to WhatsApp and enter the code
 	mu.Lock()
-	resetIdleTimerLocked()
+	resetIdleTimerForLocked(pairingIdleDuration)
 	mu.Unlock()
 
 	cleanCode := strings.ReplaceAll(strings.TrimSpace(code), "-", "")
@@ -340,6 +449,7 @@ func Logout() error {
 	client = nil
 	container = nil
 	bridgeState = "unpaired"
+	lastPairError = ""
 	lastPairReqTime = time.Time{}
 	rateLimitUntil = time.Time{}
 	mu.Unlock()
@@ -460,12 +570,16 @@ func SendSoundSticker(
 		return "", err
 	}
 
+	logStage("Mengirim AudioSticker (webP=%d B, audio=%d B)", len(finalWebp), len(audioBytes))
+
 	stickerUpload, err := cli.Upload(ctx, finalWebp, whatsmeow.MediaImage)
 	if err != nil {
+		logStage("Upload WebP gagal: %v", err)
 		return "", fmt.Errorf("gagal mengunggah visual stiker ke WhatsApp: %w", err)
 	}
 	audioUpload, err := cli.Upload(ctx, audioBytes, whatsmeow.MediaAudio)
 	if err != nil {
+		logStage("Upload Audio gagal: %v", err)
 		return "", fmt.Errorf("gagal mengunggah audio stiker ke WhatsApp: %w", err)
 	}
 

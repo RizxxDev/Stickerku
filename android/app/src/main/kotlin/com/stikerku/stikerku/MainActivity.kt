@@ -344,12 +344,15 @@ class MainActivity : FlutterActivity() {
                             result.error("INVALID_ARGS", "Nomor WhatsApp wajib diisi", null)
                             return@setMethodCallHandler
                         }
+                        WaPairingService.startPairing(applicationContext)
                         waExecutor.execute {
                             try {
                                 ensureWaBridgeInit()
                                 val code = Wabridge.requestPairingCode(phone)
+                                WaPairingService.updateCode(applicationContext, code)
                                 mainHandler.post { result.success(code) }
                             } catch (e: Exception) {
+                                WaPairingService.stopPairing(applicationContext)
                                 mainHandler.post {
                                     result.error("PAIR_ERROR", e.message, null)
                                 }
@@ -358,6 +361,7 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "waBridgeLogout" -> {
+                        WaPairingService.stopPairing(applicationContext)
                         waExecutor.execute {
                             try {
                                 ensureWaBridgeInit()

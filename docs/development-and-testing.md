@@ -42,6 +42,7 @@ Pastikan:
 
 - **Permissions**:
   - `INTERNET` (komunikasi terenkripsi TLS/WebSocket `wa_bridge.aar` langsung dari HP ke server WhatsApp; tanpa `usesCleartextTraffic`)
+  - `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK`, `POST_NOTIFICATIONS` (dipakai sementara oleh `WaPairingService` hanya saat jendela pairing 8-digit agar socket tidak dibekukan OS ketika pengguna beralih ke WhatsApp)
   - `CAMERA` (ambil foto stiker)
   - `RECORD_AUDIO` (rekam suara stiker)
   - `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO` (Android 13+)
