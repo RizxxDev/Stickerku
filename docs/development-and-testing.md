@@ -18,10 +18,13 @@ Dokumen ini berisi prasyarat lingkungan build, konfigurasi Android, daftar izin,
 
 ### Dependencies Utama (`pubspec.yaml`)
 - **UI & Tipografi**: `material_ui`, `cupertino_icons`, plus font Fontshare offline di `assets/fonts/` (`CabinetGrotesk` & `PlusJakartaSans`)
-- **Media & Picker**: `image_picker`, `file_picker`, `video_player`, `image`
+- **Media & Picker**: `image_picker`, `file_picker`, `video_player`, `image`, `archive`
 - **Audio**: `record`, `audioplayers`, `permission_handler`
 - **AI Cutout**: `google_mlkit_selfie_segmentation`
-- **Storage & Share**: `path_provider`, `shared_preferences`, `share_plus`
+- **Storage, HTTP & Share**: `path_provider`, `shared_preferences`, `share_plus`
+- **All-in-One WhatsApp Bridge (`wa_bridge_go/`)**: Modul Go `1.26` (`go.mau.fi/whatsmeow`, `modernc.org/sqlite`, `google.golang.org/protobuf`) yang dikompilasi menjadi `android/app/libs/wa_bridge.aar` melalui `gomobile bind` (`arm64,arm,amd64`, `androidapi 24`).
+  - Kompilasi ulang `.aar` bila mengubah `wa_bridge_go/`:
+    `gomobile bind -v -target=android/arm64,android/arm,android/amd64 -androidapi 24 -o "android/app/libs/wa_bridge.aar" ./wa_bridge_go`
 
 ### Setup Awal di Windows
 Periksa [android/local.properties](../android/local.properties) sebelum menjalankan build Android (lihat `BUG-001` dan `BUG-010` di [bugs-and-lessons.md](./bugs-and-lessons.md)):
@@ -38,6 +41,7 @@ Pastikan:
 ## 2. Izin Android & Queries ([AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml))
 
 - **Permissions**:
+  - `INTERNET` (komunikasi terenkripsi TLS/WebSocket `wa_bridge.aar` langsung dari HP ke server WhatsApp; tanpa `usesCleartextTraffic`)
   - `CAMERA` (ambil foto stiker)
   - `RECORD_AUDIO` (rekam suara stiker)
   - `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO` (Android 13+)
@@ -54,6 +58,7 @@ Perintah verifikasi standar:
 ```powershell
 flutter analyze
 flutter test
+cd wa_bridge_go; go test -v ./...
 ```
 
 Cakupan test yang tersedia di `test/widget_test.dart`:
@@ -66,10 +71,15 @@ Cakupan test yang tersedia di `test/widget_test.dart`:
    - `SegmentationService.magicWandCutout` menghapus background biru solid sambil mempertahankan objek tengah.
    - `StickerRenderer.computeMotionTransform` memverifikasi pergeseran `bounce` dan rotasi `wiggle`.
 3. **Widget Flow Tests**:
-   - `OpeningSplashScreen` bertransisi ke `HomeScreen`, menampilkan theme toggle, quick-create strip, 4 filter chip, dan FAB `+ Buat Stiker`, lalu membuka `MediaSourceSheet`.
-   - `HomeScreen` menyaring pack via search bar & mengganti mode tema.
+   - `OpeningSplashScreen` bertransisi ke `HomeScreen`, menampilkan theme toggle, tombol Import, quick-create strip, 4 filter chip, dan FAB `+ Buat Stiker`, lalu membuka `MediaSourceSheet`.
+   - `HomeScreen` menyaring pack via search bar, menampilkan aksi Export Pack (`.wastickers`), & mengganti mode tema.
    - `EditorScreen` memverifikasi Undo ketebalan outline (`BUG-005` fix), quick-action bar layer (Duplikat/Hapus), serta preset `Memantul` (`Bergerak`).
    - `FinalizeStickerScreen` merender step indicator 3 tahap, form `Nama Stiker`, `Author By`, dan `Nama Sticker Pack Baru`.
+4. **Audio Studio & Export/Import Tests**:
+   - `StickerArchiveService.inspectWebpBytes` memvalidasi parsing header RIFF WebP statis, animasi (`VP8X 0x02`/`ANIM`), dan EXIF `0x5741` (`sound-sha256`).
+   - Round-trip `.wastickers` extended (Export → Inspect → Import) memverifikasi pelestarian audio, metadata manifest, `title.txt`, `author.txt`, `tray.png`, dan kenaikan `image_data_version`.
+   - Smart Auto-Split untuk arsip `.wastickers` campuran statis+bergerak dan batch `> 30` stiker (`35 → 30 + 5`).
+   - Widget tests `AudioTrimSheet` (waveform, slider, quick chips), `ImportPreviewSheet` (preview & peringatan auto-split), `SoundStickerWaSheet` (mode All-in-One HP & Galeri Offline), dan `CapCutVideoTimeline` (handle drag, maks 10 dtk, geser blok pilihan).
 
 ---
 

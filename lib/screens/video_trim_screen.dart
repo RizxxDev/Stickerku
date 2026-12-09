@@ -9,6 +9,7 @@ import '../models/editor_layer.dart';
 import '../services/native_bridge_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/capcut_video_timeline.dart';
 import 'editor_screen.dart';
 
 class VideoTrimScreen extends StatefulWidget {
@@ -26,16 +27,21 @@ class VideoTrimScreen extends StatefulWidget {
 }
 
 class _VideoTrimScreenState extends State<VideoTrimScreen> {
-  static const double _maxClipSeconds = 7.0;
-  static const int _targetFps = 8;
+  static const double _maxClipSeconds = 10.0;
+  static const int _targetFps = 10;
 
   late VideoPlayerController _controller;
   bool _initialized = false;
   bool _isPlaying = false;
   bool _isExtracting = false;
+  bool _isSeeking = false;
   bool _includeVideoAudio = true;
+  bool _highQualitySoundSticker = false;
+  String _fitMode = 'crop'; // 'crop' = Penuh 1:1, 'contain' = Fit Utuh
   double _totalSeconds = 5.0;
+  double _currentPositionSeconds = 0.0;
   RangeValues _range = const RangeValues(0.0, 4.0);
+  List<String> _thumbnailPaths = [];
 
   @override
   void initState() {
@@ -47,16 +53,20 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
     _controller = VideoPlayerController.file(File(widget.videoPath));
     try {
       await _controller.initialize();
-      await _controller.setLooping(true);
-      await _controller.play();
+      await _controller.setLooping(false);
+      _controller.addListener(_onVideoTick);
       final totalMs = _controller.value.duration.inMilliseconds;
-      final totalSec = (totalMs / 1000.0).clamp(0.5, 300.0);
+      final totalSec = (totalMs / 1000.0).clamp(0.5, 600.0);
+      final initialEnd = totalSec.clamp(0.4, 5.0);
       setState(() {
         _totalSeconds = totalSec;
-        _range = RangeValues(0.0, totalSec.clamp(0.5, 4.0));
+        _range = RangeValues(0.0, initialEnd);
+        _currentPositionSeconds = 0.0;
         _initialized = true;
         _isPlaying = true;
       });
+      await _controller.play();
+      _loadTimelineThumbnails();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -67,6 +77,57 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
     }
   }
 
+  Future<void> _loadTimelineThumbnails() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final thumbDir =
+          '${tempDir.path}/vid_thumbs_${DateTime.now().millisecondsSinceEpoch}';
+      final paths = await NativeBridgeService.extractVideoTimelineThumbnails(
+        videoPath: widget.videoPath,
+        count: 10,
+        outputDir: thumbDir,
+      );
+      if (mounted && paths.isNotEmpty) {
+        setState(() => _thumbnailPaths = paths);
+      }
+    } catch (_) {
+      // Optional filmstrip thumbnails — timeline works cleanly without them
+    }
+  }
+
+  void _onVideoTick() {
+    if (!mounted || !_initialized || _isExtracting) return;
+    final val = _controller.value;
+    final posSec = val.position.inMilliseconds / 1000.0;
+
+    if (!_isSeeking &&
+        (posSec >= _range.end || posSec < _range.start - 0.15)) {
+      _seekStrictTo(_range.start, resumeIfPlaying: _isPlaying);
+      return;
+    }
+
+    if ((posSec - _currentPositionSeconds).abs() >= 0.04) {
+      setState(() => _currentPositionSeconds = posSec);
+    }
+  }
+
+  Future<void> _seekStrictTo(double seconds, {bool resumeIfPlaying = true}) async {
+    if (!_initialized || _isSeeking) return;
+    _isSeeking = true;
+    try {
+      final targetMs = (seconds.clamp(0.0, _totalSeconds) * 1000).round();
+      await _controller.seekTo(Duration(milliseconds: targetMs));
+      if (mounted) {
+        setState(() => _currentPositionSeconds = seconds);
+      }
+      if (resumeIfPlaying && !_controller.value.isPlaying) {
+        await _controller.play();
+      }
+    } finally {
+      _isSeeking = false;
+    }
+  }
+
   Future<void> _togglePlayPause() async {
     if (!_initialized) return;
     HapticFeedback.selectionClick();
@@ -74,8 +135,24 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
       await _controller.pause();
       setState(() => _isPlaying = false);
     } else {
+      if (_currentPositionSeconds < _range.start ||
+          _currentPositionSeconds >= _range.end - 0.05) {
+        await _controller.seekTo(
+          Duration(milliseconds: (_range.start * 1000).round()),
+        );
+      }
       await _controller.play();
       setState(() => _isPlaying = true);
+    }
+  }
+
+  int _estimateAdaptiveFrames(double clipSec) {
+    if (clipSec <= 3.0) {
+      return (clipSec * 12).round().clamp(8, 36);
+    } else if (clipSec <= 6.0) {
+      return (clipSec * 9).round().clamp(24, 48);
+    } else {
+      return (clipSec * 6).round().clamp(36, 60);
     }
   }
 
@@ -89,6 +166,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
 
   @override
   void dispose() {
+    _controller.removeListener(_onVideoTick);
     _controller.dispose();
     super.dispose();
   }
@@ -109,15 +187,16 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
       final startMs = (_range.start * 1000).round();
       final endMs = (_range.end * 1000).round();
 
-      final framePaths = await NativeBridgeService.extractVideoFrames(
+      final extracted = await NativeBridgeService.extractVideoFrames(
         videoPath: widget.videoPath,
         startMs: startMs,
         endMs: endMs,
         fps: _targetFps,
         outputDir: sessionDir,
+        fitMode: _fitMode,
       );
 
-      if (framePaths.isEmpty) {
+      if (extracted.framePaths.isEmpty) {
         throw Exception('Tidak ada frame video yang berhasil diekstrak.');
       }
 
@@ -134,16 +213,18 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
           outputPath: outAudio,
         );
         if (extractedAudioPath != null) {
-          audioDurationMs = (endMs - startMs).clamp(500, 15000);
+          audioDurationMs = (endMs - startMs).clamp(400, 15000);
         }
       }
 
       final doc = EditorDocument(
-        sourceFramePaths: framePaths,
-        sourceFrameDurationMs: 125,
+        sourceFramePaths: extracted.framePaths,
+        sourceFrameDurationMs: extracted.frameDurationMs,
         audioPath: extractedAudioPath,
         audioDurationMs: audioDurationMs,
         audioTitle: extractedAudioPath != null ? 'Audio dari Video' : null,
+        highQualitySoundSticker:
+            _includeVideoAudio && _highQualitySoundSticker,
       );
 
       if (!mounted) return;
@@ -173,8 +254,8 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
   Widget build(BuildContext context) {
     final tokens = AppTheme.tokens(context);
     final textTheme = Theme.of(context).textTheme;
-    final clipLen = (_range.end - _range.start).clamp(0.3, _maxClipSeconds);
-    final estFrames = (clipLen * _targetFps).round().clamp(1, 24);
+    final clipLen = (_range.end - _range.start).clamp(0.4, _maxClipSeconds);
+    final estFrames = _estimateAdaptiveFrames(clipLen);
 
     return Scaffold(
       appBar: AppBar(
@@ -198,7 +279,9 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                                 Container(
                                   color: tokens.studioCanvasBg,
                                   child: FittedBox(
-                                    fit: BoxFit.cover,
+                                    fit: _fitMode == 'contain'
+                                        ? BoxFit.contain
+                                        : BoxFit.cover,
                                     child: SizedBox(
                                       width: _controller.value.size.width,
                                       height: _controller.value.size.height,
@@ -277,7 +360,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                                               BorderRadius.circular(10),
                                         ),
                                         child: Text(
-                                          '~$estFrames frame • $_targetFps fps',
+                                          '~$estFrames frame • ${clipLen.toStringAsFixed(1)}s',
                                           style: textTheme.labelSmall?.copyWith(
                                             color:
                                                 StikerKuTokens.dark.emeraldBright,
@@ -295,9 +378,9 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                       : const CircularProgressIndicator(),
                 ),
               ),
-              const SizedBox(height: AppSpacing.lg),
+              const SizedBox(height: AppSpacing.md),
               Container(
-                padding: const EdgeInsets.all(AppSpacing.lg),
+                padding: const EdgeInsets.all(AppSpacing.md),
                 decoration: BoxDecoration(
                   color: tokens.surfaceCard,
                   borderRadius: BorderRadius.circular(AppRadius.lg),
@@ -310,14 +393,14 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Rentang Klip (Maks 7 dtk)',
+                            'Rentang Klip (Maks 10 dtk)',
                             style: textTheme.titleSmall,
                           ),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
-                            vertical: 5,
+                            vertical: 4,
                           ),
                           decoration: BoxDecoration(
                             color: tokens.animatedViolet.withValues(alpha: 0.18),
@@ -333,31 +416,65 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                         ),
                       ],
                     ),
-                    RangeSlider(
-                      values: _range,
-                      min: 0.0,
-                      max: _totalSeconds,
-                      onChanged: _initialized
-                          ? (vals) {
-                              var start = vals.start;
-                              var end = vals.end;
-                              if (end - start < 0.4) {
-                                end = (start + 0.4).clamp(0.4, _totalSeconds);
-                              }
-                              if (end - start > _maxClipSeconds) {
-                                end = start + _maxClipSeconds;
-                              }
-                              setState(() {
-                                _range = RangeValues(start, end);
-                              });
-                              _controller.seekTo(
-                                Duration(milliseconds: (start * 1000).round()),
-                              );
-                            }
-                          : null,
+                    const SizedBox(height: AppSpacing.sm),
+                    CapCutVideoTimeline(
+                      totalSeconds: _totalSeconds,
+                      startSeconds: _range.start,
+                      endSeconds: _range.end,
+                      currentPositionSeconds: _currentPositionSeconds,
+                      minClipSeconds: 0.4,
+                      maxClipSeconds: _maxClipSeconds,
+                      thumbnailPaths: _thumbnailPaths,
+                      onRangeChanged: (vals) {
+                        setState(() {
+                          _range = vals;
+                          _currentPositionSeconds = vals.start;
+                        });
+                      },
+                      onScrub: (sec) {
+                        _seekStrictTo(sec, resumeIfPlaying: _isPlaying);
+                      },
+                      onDragEnd: () {
+                        _seekStrictTo(
+                          _range.start,
+                          resumeIfPlaying: _isPlaying,
+                        );
+                      },
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Row(
+                      children: [
+                        Text(
+                          'Rasio:',
+                          style: textTheme.labelMedium?.copyWith(
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          key: const Key('video_trim_fit_crop'),
+                          label: const Text('Penuh 1:1'),
+                          selected: _fitMode == 'crop',
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _fitMode = 'crop');
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          key: const Key('video_trim_fit_contain'),
+                          label: const Text('Fit Utuh'),
+                          selected: _fitMode == 'contain',
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _fitMode = 'contain');
+                          },
+                        ),
+                      ],
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
+                      dense: true,
                       value: _includeVideoAudio,
                       onChanged: (v) {
                         HapticFeedback.selectionClick();
@@ -368,16 +485,37 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                         style: textTheme.titleSmall,
                       ),
                       subtitle: Text(
-                        'Audio bisa diputar di aplikasi & dibagikan sebagai klip bersuara ke WA',
+                        'Ekstrak suara video untuk Sound Sticker WA ber-ikon speaker',
                         style: textTheme.bodySmall?.copyWith(
                           color: tokens.textSecondary,
                         ),
                       ),
                     ),
+                    if (_includeVideoAudio)
+                      SwitchListTile(
+                        key: const Key('video_trim_hd_toggle'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        value: _highQualitySoundSticker,
+                        onChanged: (v) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _highQualitySoundSticker = v);
+                        },
+                        title: Text(
+                          'Mode HD Sound Sticker (≤ 950 KB)',
+                          style: textTheme.titleSmall,
+                        ),
+                        subtitle: Text(
+                          'Lebih tajam untuk Kirim Langsung 🔊; Pack WA standar tetap ≤ 495 KB',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: tokens.textSecondary,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
-              const SizedBox(height: AppSpacing.lg),
+              const SizedBox(height: AppSpacing.md),
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
@@ -396,7 +534,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                       : const Icon(Icons.auto_fix_high_rounded),
                   label: Text(
                     _isExtracting
-                        ? 'Mengekstrak Frame Stiker...'
+                        ? 'Mengekstrak Frame PTS Akurat...'
                         : 'Lanjut ke Editor Stiker',
                   ),
                 ),

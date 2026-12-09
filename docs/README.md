@@ -8,10 +8,10 @@ Folder `docs/` adalah **single source of truth** seluruh pengetahuan projek Stik
 
 ## Ringkasan Fitur Utama
 
-- **4 Sumber Media**: Foto Galeri, Kamera, Video (dengan trimmer durasi maks 7 detik + ekstraksi audio opsional), dan file GIF animasi.
+- **4 Sumber Media**: Foto Galeri, Kamera, Video (CapCut-style timeline hingga **10 detik**, PTS-accurate `MediaCodec` decode + ekstraksi audio opsional + toggle Penuh 1:1 / Fit Utuh & Mode HD), dan file GIF animasi.
 - **Editor Kanvas 512×512**: 8 tool lengkap (`Crop`, `Hapus BG`, `Outline`, `Kuas`, `Teks`, `Emoji`, `Gerak`, `Audio`) dengan Undo/Redo hingga 30 langkah.
 - **Hapus Background Offline**: *Auto Cutout AI* menggunakan Google ML Kit Selfie Segmentation dan *Magic Wand* berbasis BFS color flood-fill, plus *Hapus Manual* & *Pulihkan*.
-- **Integrasi Resmi WhatsApp**: `StickerContentProvider` (`com.whatsapp.sticker.READ`) + encoder native `WebpEncoder` (Statis ≤ 98 KB, Animasi ≤ 485 KB) + `FileProvider` untuk berbagi klip video bersuara (MP4 H.264 + AAC).
+- **Integrasi All-in-One WhatsApp (1 APK)**: `StickerContentProvider` (`com.whatsapp.sticker.READ`) + encoder `WebpEncoder` binary-search quality (`≤ 99 KB` statis, `≤ 495 KB` pack WA, atau **Mode HD `≤ 950 KB`**) + library Go `wa_bridge.aar` (`whatsmeow` + `modernc.org/sqlite`, pairing kode 8-digit langsung di HP) untuk mengirim Sound Sticker (`audioStickerMessage` Field `134`) tanpa perlu PC.
 
 ---
 
@@ -30,6 +30,8 @@ App Maker Sticker/
 │   ├── services/                          # AudioService, NativeBridgeService, SegmentationService, StickerRenderer, StorageService, ThemeController
 │   ├── theme/                             # AppTheme, StikerKuTokens, AppSpacing, AppRadius, AppMotion
 │   └── widgets/                           # StickerCanvasView, EditorToolPanel, MediaSourceSheet, WhatsAppExportHelper, CheckerboardPainter
+├── wa_bridge_go/                          # Modul Go (whatsmeow + modernc.org/sqlite) penghasil wa_bridge.aar
+├── android/app/libs/wa_bridge.aar         # Library Android All-in-One WA Multi-Device (pairing kode + AudioSticker)
 ├── android/app/src/main/
 │   ├── AndroidManifest.xml                # Permissions, StickerContentProvider, FileProvider, WhatsApp <queries>
 │   ├── res/xml/file_paths.xml             # Path FileProvider (sticker_packs, exports, audio, cache)

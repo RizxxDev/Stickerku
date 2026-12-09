@@ -13,12 +13,17 @@ import '../models/sticker_item.dart';
 import '../models/sticker_pack.dart';
 import '../models/sticker_type.dart';
 import '../services/audio_service.dart';
+import '../services/native_bridge_service.dart';
+import '../services/sticker_archive_service.dart';
 import '../services/sticker_renderer.dart';
 import '../services/storage_service.dart';
 import '../services/theme_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/checkerboard_painter.dart';
+import '../widgets/export_options_sheet.dart';
+import '../widgets/import_preview_sheet.dart';
 import '../widgets/media_source_sheet.dart';
+import '../widgets/sound_sticker_wa_sheet.dart';
 import '../widgets/whatsapp_export_helper.dart';
 import 'editor_screen.dart';
 import 'pack_detail_screen.dart';
@@ -49,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
   HomeFilter _activeFilter = HomeFilter.all;
   String _searchQuery = '';
   String? _playingStickerId;
+  bool _waPaired = false;
   StreamSubscription<PlayerState>? _playerSub;
 
   @override
@@ -60,7 +66,158 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() => _playingStickerId = null);
       }
     });
+    NativeBridgeService.setIncomingFileListener((payload) {
+      if (!mounted) return;
+      _handleIncomingImportPath(payload.path);
+    });
     _loadData();
+    _refreshWaLinkStatus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkPendingIncomingFile();
+    });
+  }
+
+  Future<void> _refreshWaLinkStatus() async {
+    final st = await NativeBridgeService.waBridgeGetStatus();
+    if (mounted) {
+      setState(() => _waPaired = st.isPaired);
+    }
+  }
+
+  Future<void> _checkPendingIncomingFile() async {
+    final pending = await NativeBridgeService.consumePendingIncomingFile();
+    if (pending != null && mounted) {
+      await _handleIncomingImportPath(pending.path);
+    }
+  }
+
+  Future<void> _pickAndImportFile({required bool isPackMode}) async {
+    HapticFeedback.lightImpact();
+    final picked = await FilePicker.pickFile(
+      dialogTitle: isPackMode
+          ? 'Import Pack (.wastickers / .zip)'
+          : 'Import Stiker (.webp / .png / .jpg)',
+      type: FileType.custom,
+      allowedExtensions: isPackMode
+          ? const ['wastickers', 'stikerku', 'zip']
+          : const ['webp', 'png', 'jpg', 'jpeg', 'wastickers', 'stikerku', 'zip'],
+    );
+    if (picked == null || picked.path == null || !mounted) return;
+    await _handleIncomingImportPath(picked.path!);
+  }
+
+  Future<void> _handleIncomingImportPath(String filePath) async {
+    try {
+      final archiveService = StickerArchiveService(storage: widget.storage);
+      final inspection = await archiveService.inspectImportFile(filePath);
+      if (!mounted) return;
+      final imported = await ImportPreviewSheet.show(
+        context,
+        inspection: inspection,
+        existingPacks: _packs,
+        archiveService: archiveService,
+      );
+      if (imported != null && imported.isNotEmpty) {
+        await _loadData();
+        if (mounted) {
+          final count =
+              imported.fold<int>(0, (sum, p) => sum + p.stickerCount);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Berhasil mengimpor ke ${imported.length} pack ($count total stiker)!',
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengimpor file: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _showImportChoiceSheet() async {
+    HapticFeedback.lightImpact();
+    final tokens = AppTheme.tokens(context);
+    final textTheme = Theme.of(context).textTheme;
+    final choice = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: tokens.surfaceCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.xl,
+            AppSpacing.md,
+            AppSpacing.xl,
+            AppSpacing.xl,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: tokens.borderSubtle,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Text('Import Stiker ke StikerKu', style: textTheme.titleLarge),
+              const SizedBox(height: 4),
+              Text(
+                'Mendukung file .wastickers, .zip, .webp (statis/animasi), PNG, dan JPG.',
+                style: textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                leading: CircleAvatar(
+                  backgroundColor: tokens.emerald.withValues(alpha: 0.16),
+                  child: Icon(
+                    Icons.folder_zip_rounded,
+                    color: tokens.emeraldBright,
+                  ),
+                ),
+                title: const Text('Import Pack (.wastickers / .zip)'),
+                subtitle: const Text('Muat seluruh stiker, metadata, & audio'),
+                onTap: () => Navigator.pop(ctx, true),
+              ),
+              const SizedBox(height: 6),
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                leading: CircleAvatar(
+                  backgroundColor: tokens.audioAmber.withValues(alpha: 0.16),
+                  child: Icon(
+                    Icons.sticky_note_2_rounded,
+                    color: tokens.audioAmber,
+                  ),
+                ),
+                title: const Text('Import Stiker Tunggal (.webp / Gambar)'),
+                subtitle: const Text('Otomatis normalisasi ke 512×512 WebP'),
+                onTap: () => Navigator.pop(ctx, false),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    await _pickAndImportFile(isPackMode: choice);
   }
 
   Future<void> _loadData() async {
@@ -281,6 +438,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    NativeBridgeService.setIncomingFileListener(null);
     _playerSub?.cancel();
     _searchCtrl.dispose();
     _audioService.dispose();
@@ -370,6 +528,45 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
+          IconButton(
+            key: const Key('home_wa_link_btn'),
+            tooltip: _waPaired
+                ? 'WhatsApp Tertaut (Kirim Sound Sticker)'
+                : 'Tautkan WhatsApp (Di HP)',
+            onPressed: () async {
+              HapticFeedback.selectionClick();
+              await SoundStickerWaSheet.showPairingOnly(context);
+              await _refreshWaLinkStatus();
+            },
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(
+                  Icons.phonelink_ring_rounded,
+                  color: _waPaired ? tokens.emeraldBright : null,
+                ),
+                if (_waPaired)
+                  Positioned(
+                    right: -2,
+                    top: -2,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: tokens.emeraldBright,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const Key('home_import_btn'),
+            tooltip: 'Import Stiker / Pack',
+            onPressed: _showImportChoiceSheet,
+            icon: const Icon(Icons.file_download_rounded),
+          ),
           if (widget.themeController != null)
             ValueListenableBuilder<ThemeMode>(
               valueListenable: widget.themeController!,
@@ -752,7 +949,18 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: AppSpacing.sm),
+                  const SizedBox(width: AppSpacing.xs),
+                  IconButton(
+                    key: Key('pack_export_${pack.identifier}'),
+                    tooltip: 'Export Pack (.wastickers)',
+                    onPressed: () => ExportOptionsSheet.showForPack(
+                      context,
+                      pack: pack,
+                      storage: widget.storage,
+                    ),
+                    icon: const Icon(Icons.ios_share_rounded),
+                  ),
+                  const SizedBox(width: 2),
                   ElevatedButton.icon(
                     onPressed: () => _handleAddPackToWhatsApp(pack),
                     style: ElevatedButton.styleFrom(

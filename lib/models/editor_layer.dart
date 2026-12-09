@@ -186,6 +186,9 @@ class EditorDocument {
   final int audioDurationMs;
   final String? audioTitle;
 
+  /// Optional HD mode (<= 950 KB) for direct Sound Sticker sending via embedded WhatsApp bridge.
+  final bool highQualitySoundSticker;
+
   const EditorDocument({
     required this.sourceFramePaths,
     this.sourceFrameDurationMs = 110,
@@ -204,6 +207,7 @@ class EditorDocument {
     this.audioPath,
     this.audioDurationMs = 0,
     this.audioTitle,
+    this.highQualitySoundSticker = false,
   });
 
   bool get isMultiFrameSource => sourceFramePaths.length > 1;
@@ -237,6 +241,7 @@ class EditorDocument {
     bool clearAudio = false,
     int? audioDurationMs,
     String? audioTitle,
+    bool? highQualitySoundSticker,
   }) {
     return EditorDocument(
       sourceFramePaths: sourceFramePaths ?? this.sourceFramePaths,
@@ -258,6 +263,8 @@ class EditorDocument {
       audioPath: clearAudio ? null : (audioPath ?? this.audioPath),
       audioDurationMs: clearAudio ? 0 : (audioDurationMs ?? this.audioDurationMs),
       audioTitle: clearAudio ? null : (audioTitle ?? this.audioTitle),
+      highQualitySoundSticker:
+          highQualitySoundSticker ?? this.highQualitySoundSticker,
     );
   }
 }

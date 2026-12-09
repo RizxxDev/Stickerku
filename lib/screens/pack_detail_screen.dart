@@ -2,16 +2,20 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/sticker_item.dart';
 import '../models/sticker_pack.dart';
 import '../services/audio_service.dart';
-import '../services/native_bridge_service.dart';
+import '../services/sticker_archive_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/checkerboard_painter.dart';
+import '../widgets/export_options_sheet.dart';
+import '../widgets/import_preview_sheet.dart';
+import '../widgets/sound_sticker_wa_sheet.dart';
 import '../widgets/whatsapp_export_helper.dart';
 
 class PackDetailScreen extends StatefulWidget {
@@ -36,7 +40,6 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
   final _audioService = AudioService();
   String? _playingStickerId;
   StreamSubscription<PlayerState>? _playerSub;
-  bool _isSharingMp4 = false;
 
   @override
   void initState() {
@@ -80,48 +83,41 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
     }
   }
 
-  Future<void> _shareStickerMp4(StickerItem item) async {
-    if (!item.hasAudio || _isSharingMp4) return;
+  Future<void> _importIntoCurrentPack() async {
     HapticFeedback.lightImpact();
-    final frames =
-        item.renderedFramePaths.where((p) => File(p).existsSync()).toList();
-    if (frames.isEmpty &&
-        item.previewPngPath != null &&
-        File(item.previewPngPath!).existsSync()) {
-      frames.add(item.previewPngPath!);
-    }
-    if (frames.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Frame visual tidak ditemukan untuk ekspor MP4.'),
-        ),
-      );
-      return;
-    }
-    setState(() => _isSharingMp4 = true);
+    final picked = await FilePicker.pickFile(
+      dialogTitle: 'Import Stiker / Pack ke "${_pack.name}"',
+      type: FileType.custom,
+      allowedExtensions: const ['wastickers', 'stikerku', 'zip', 'webp', 'png', 'jpg', 'jpeg'],
+    );
+    if (picked == null || picked.path == null || !mounted) return;
     try {
-      final exportsDir = await widget.storage.getExportsDir();
-      final outPath =
-          '${exportsDir.path}/stiker_${item.id}_${DateTime.now().millisecondsSinceEpoch}.mp4';
-      final mp4 = await NativeBridgeService.createLoopingMp4WithAudio(
-        framePaths: frames,
-        frameDurationMs: item.frameDurationMs,
-        audioPath: item.audioPath!,
-        outputPath: outPath,
+      final archiveService = StickerArchiveService(storage: widget.storage);
+      final inspection = await archiveService.inspectImportFile(picked.path!);
+      if (!mounted) return;
+      final existing = await widget.storage.loadPacks();
+      if (!mounted) return;
+      final imported = await ImportPreviewSheet.show(
+        context,
+        inspection: inspection,
+        existingPacks: existing,
+        archiveService: archiveService,
+        preselectedMergePackId: _pack.identifier,
       );
-      await NativeBridgeService.shareFileToWhatsApp(
-        filePath: mp4,
-        mimeType: 'video/mp4',
-        caption: '${item.name} • by ${_pack.author}',
-      );
+      if (imported != null && imported.isNotEmpty) {
+        await _reloadPack();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Stiker berhasil di-import!')),
+          );
+        }
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal membagikan MP4: $e')),
+          SnackBar(content: Text('Gagal mengimpor stiker: $e')),
         );
       }
-    } finally {
-      if (mounted) setState(() => _isSharingMp4 = false);
     }
   }
 
@@ -214,127 +210,37 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
   }
 
   void _openStickerPreviewModal(StickerItem item, String? imgPath) {
-    final tokens = AppTheme.tokens(context);
-    final textTheme = Theme.of(context).textTheme;
     HapticFeedback.selectionClick();
-
     showDialog<void>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: tokens.surfaceCard,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.xl),
-          side: BorderSide(color: tokens.borderSubtle),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.xl),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item.name, style: textTheme.titleLarge),
-                        const SizedBox(height: 2),
-                        Text(
-                          item.type.label,
-                          style: textTheme.bodySmall?.copyWith(
-                            color: tokens.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Tutup preview',
-                    onPressed: () => Navigator.pop(ctx),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.md),
-              Center(
-                child: Container(
-                  width: 240,
-                  height: 240,
-                  decoration: BoxDecoration(
-                    color: tokens.studioCanvasBg,
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    border: Border.all(color: tokens.borderSubtle),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(19),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        CustomPaint(
-                          painter: CheckerboardPainter.forTokens(
-                            tokens,
-                            forceDarkStudio: true,
-                          ),
-                        ),
-                        if (imgPath != null && File(imgPath).existsSync())
-                          Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Image.file(
-                              File(imgPath),
-                              fit: BoxFit.contain,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              if (item.hasAudio) ...[
-                OutlinedButton.icon(
-                  onPressed: () => _togglePlay(item),
-                  icon: Icon(
-                    _playingStickerId == item.id
-                        ? Icons.stop_rounded
-                        : Icons.volume_up_rounded,
-                    color: tokens.audioAmber,
-                  ),
-                  label: Text(
-                    _playingStickerId == item.id
-                        ? 'Hentikan Audio'
-                        : 'Putar Audio Stiker',
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _shareStickerMp4(item);
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: tokens.audioAmber,
-                    foregroundColor: tokens.onAudioAmber,
-                  ),
-                  icon: const Icon(Icons.share_rounded),
-                  label: const Text('Bagikan Klip Bersuara (MP4)'),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-              ],
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _deleteSticker(item);
-                },
-                style: TextButton.styleFrom(
-                  foregroundColor: tokens.dangerCoral,
-                ),
-                icon: const Icon(Icons.delete_outline_rounded),
-                label: const Text('Hapus Stiker Ini'),
-              ),
-            ],
-          ),
-        ),
+      builder: (ctx) => _StickerPreviewDialog(
+        item: item,
+        fallbackImagePath: imgPath,
+        audioService: _audioService,
+        playingStickerId: _playingStickerId,
+        onToggleAudio: () => _togglePlay(item),
+        onOpenSoundStickerWa: () {
+          Navigator.pop(ctx);
+          SoundStickerWaSheet.show(
+            context,
+            item: item,
+            pack: _pack,
+            storage: widget.storage,
+          );
+        },
+        onOpenExport: () {
+          Navigator.pop(ctx);
+          ExportOptionsSheet.showForSticker(
+            context,
+            pack: _pack,
+            item: item,
+            storage: widget.storage,
+          );
+        },
+        onDelete: () {
+          Navigator.pop(ctx);
+          _deleteSticker(item);
+        },
       ),
     );
   }
@@ -357,6 +263,20 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
       appBar: AppBar(
         title: Text(_pack.name),
         actions: [
+          IconButton(
+            onPressed: _importIntoCurrentPack,
+            icon: const Icon(Icons.file_download_rounded),
+            tooltip: 'Import Stiker',
+          ),
+          IconButton(
+            onPressed: () => ExportOptionsSheet.showForPack(
+              context,
+              pack: _pack,
+              storage: widget.storage,
+            ),
+            icon: const Icon(Icons.ios_share_rounded),
+            tooltip: 'Export Pack (.wastickers)',
+          ),
           IconButton(
             onPressed: _deletePack,
             icon: const Icon(Icons.delete_outline_rounded),
@@ -632,19 +552,23 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                                         ),
                                       ),
                                     ),
-                                    if (item.hasAudio)
-                                      IconButton(
-                                        onPressed: _isSharingMp4
-                                            ? null
-                                            : () => _shareStickerMp4(item),
-                                        icon: Icon(
-                                          Icons.share_rounded,
-                                          size: 20,
-                                          color: tokens.audioAmber,
-                                        ),
-                                        tooltip:
-                                            'Bagikan Klip Bersuara (MP4)',
+                                    IconButton(
+                                      onPressed: () =>
+                                          ExportOptionsSheet.showForSticker(
+                                        context,
+                                        pack: _pack,
+                                        item: item,
+                                        storage: widget.storage,
                                       ),
+                                      icon: Icon(
+                                        Icons.ios_share_rounded,
+                                        size: 20,
+                                        color: item.hasAudio
+                                            ? tokens.audioAmber
+                                            : tokens.textSecondary,
+                                      ),
+                                      tooltip: 'Export / Sound Sticker',
+                                    ),
                                   ],
                                 ),
                               ),
@@ -676,6 +600,198 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                   ),
                 ),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StickerPreviewDialog extends StatefulWidget {
+  final StickerItem item;
+  final String? fallbackImagePath;
+  final AudioService audioService;
+  final String? playingStickerId;
+  final Future<void> Function() onToggleAudio;
+  final VoidCallback onOpenSoundStickerWa;
+  final VoidCallback onOpenExport;
+  final VoidCallback onDelete;
+
+  const _StickerPreviewDialog({
+    required this.item,
+    required this.fallbackImagePath,
+    required this.audioService,
+    required this.playingStickerId,
+    required this.onToggleAudio,
+    required this.onOpenSoundStickerWa,
+    required this.onOpenExport,
+    required this.onDelete,
+  });
+
+  @override
+  State<_StickerPreviewDialog> createState() => _StickerPreviewDialogState();
+}
+
+class _StickerPreviewDialogState extends State<_StickerPreviewDialog> {
+  late final List<String> _frames;
+  int _frameIndex = 0;
+  Timer? _frameTimer;
+  bool _isPlaying = false;
+  StreamSubscription<PlayerState>? _sub;
+
+  @override
+  void initState() {
+    super.initState();
+    _frames = widget.item.renderedFramePaths
+        .where((p) => File(p).existsSync())
+        .toList();
+    _isPlaying = widget.playingStickerId == widget.item.id;
+    _sub = widget.audioService.onPlayerStateChanged.listen((state) {
+      if (!mounted) return;
+      setState(() => _isPlaying = state == PlayerState.playing);
+    });
+    if (_frames.length > 1) {
+      _frameTimer = Timer.periodic(
+        Duration(milliseconds: widget.item.frameDurationMs.clamp(60, 350)),
+        (_) {
+          if (!mounted || _frames.isEmpty) return;
+          setState(() => _frameIndex = (_frameIndex + 1) % _frames.length);
+        },
+      );
+    }
+  }
+
+  Future<void> _handleSyncedToggle() async {
+    if (!_isPlaying && _frames.isNotEmpty) {
+      setState(() => _frameIndex = 0);
+    }
+    await widget.onToggleAudio();
+  }
+
+  @override
+  void dispose() {
+    _frameTimer?.cancel();
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppTheme.tokens(context);
+    final textTheme = Theme.of(context).textTheme;
+    final activePath = _frames.isNotEmpty
+        ? _frames[_frameIndex % _frames.length]
+        : widget.fallbackImagePath;
+
+    return Dialog(
+      backgroundColor: tokens.surfaceCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        side: BorderSide(color: tokens.borderSubtle),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xl),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.item.name, style: textTheme.titleLarge),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.item.type.label,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Tutup preview',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Center(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: BoxDecoration(
+                  color: tokens.studioCanvasBg,
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  border: Border.all(color: tokens.borderSubtle),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(19),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CustomPaint(
+                        painter: CheckerboardPainter.forTokens(
+                          tokens,
+                          forceDarkStudio: true,
+                        ),
+                      ),
+                      if (activePath != null && File(activePath).existsSync())
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Image.file(
+                            File(activePath),
+                            gaplessPlayback: true,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            if (widget.item.hasAudio) ...[
+              OutlinedButton.icon(
+                onPressed: _handleSyncedToggle,
+                icon: Icon(
+                  _isPlaying ? Icons.stop_rounded : Icons.volume_up_rounded,
+                  color: tokens.audioAmber,
+                ),
+                label: Text(
+                  _isPlaying ? 'Hentikan Audio' : 'Putar Sinkron',
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              ElevatedButton.icon(
+                onPressed: widget.onOpenSoundStickerWa,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: tokens.audioAmber,
+                  foregroundColor: tokens.onAudioAmber,
+                ),
+                icon: const Icon(Icons.send_to_mobile_rounded),
+                label: const Text('Buat Sound Sticker Asli di WA'),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+            ],
+            OutlinedButton.icon(
+              onPressed: widget.onOpenExport,
+              icon: const Icon(Icons.ios_share_rounded),
+              label: const Text('Export / Simpan Stiker'),
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            TextButton.icon(
+              onPressed: widget.onDelete,
+              style: TextButton.styleFrom(
+                foregroundColor: tokens.dangerCoral,
+              ),
+              icon: const Icon(Icons.delete_outline_rounded),
+              label: const Text('Hapus Stiker Ini'),
             ),
           ],
         ),

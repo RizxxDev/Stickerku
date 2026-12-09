@@ -302,6 +302,8 @@ class EditorToolPanel extends StatelessWidget {
   final ValueChanged<MotionPreset> onMotionPresetChanged;
   final VoidCallback onToggleRecordAudio;
   final VoidCallback onPickAudioFile;
+  final VoidCallback onPickAudioFromVideo;
+  final VoidCallback onTrimCurrentAudio;
   final VoidCallback onTogglePlayAudio;
   final VoidCallback onRemoveAudio;
 
@@ -336,6 +338,8 @@ class EditorToolPanel extends StatelessWidget {
     required this.onMotionPresetChanged,
     required this.onToggleRecordAudio,
     required this.onPickAudioFile,
+    required this.onPickAudioFromVideo,
+    required this.onTrimCurrentAudio,
     required this.onTogglePlayAudio,
     required this.onRemoveAudio,
   });
@@ -798,13 +802,26 @@ class EditorToolPanel extends StatelessWidget {
                         style: textTheme.labelLarge?.copyWith(fontSize: 13),
                       ),
                       Text(
-                        'With Audio aktif • ${(doc.audioDurationMs / 1000).toStringAsFixed(1)} dtk',
+                        isPlayingAudio
+                            ? 'Preview Sinkron aktif • ${(doc.audioDurationMs / 1000).toStringAsFixed(1)} dtk'
+                            : 'Audio Stiker • ${(doc.audioDurationMs / 1000).toStringAsFixed(1)} dtk',
                         style: textTheme.labelSmall?.copyWith(
-                          color: tokens.audioAmber,
+                          color: isPlayingAudio
+                              ? tokens.emeraldBright
+                              : tokens.audioAmber,
                         ),
                       ),
                     ],
                   ),
+                ),
+                IconButton(
+                  key: const Key('editor_audio_trim_btn'),
+                  onPressed: onTrimCurrentAudio,
+                  icon: Icon(
+                    Icons.content_cut_rounded,
+                    color: tokens.audioAmber,
+                  ),
+                  tooltip: 'Potong Audio (1–10 detik)',
                 ),
                 IconButton(
                   onPressed: onRemoveAudio,
@@ -829,23 +846,39 @@ class EditorToolPanel extends StatelessWidget {
                       isRecording ? tokens.dangerCoral : tokens.audioAmber,
                   foregroundColor:
                       isRecording ? Colors.white : tokens.onAudioAmber,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
                 icon: Icon(
                   isRecording ? Icons.stop_rounded : Icons.mic_rounded,
+                  size: 18,
                 ),
                 label: Text(
-                  isRecording
-                      ? 'Stop Rekam (${recordingSeconds}d)'
-                      : 'Rekam Suara',
+                  isRecording ? 'Stop (${recordingSeconds}d)' : 'Rekam',
                 ),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Expanded(
               child: OutlinedButton.icon(
+                key: const Key('editor_audio_pick_file_btn'),
                 onPressed: isRecording ? null : onPickAudioFile,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
                 icon: const Icon(Icons.audio_file_rounded, size: 18),
-                label: const Text('Pilih File Audio'),
+                label: const Text('Audio'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const Key('editor_audio_from_video_btn'),
+                onPressed: isRecording ? null : onPickAudioFromVideo,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                icon: const Icon(Icons.movie_filter_rounded, size: 18),
+                label: const Text('Video'),
               ),
             ),
           ],

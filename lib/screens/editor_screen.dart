@@ -12,6 +12,7 @@ import '../services/audio_service.dart';
 import '../services/segmentation_service.dart';
 import '../services/sticker_renderer.dart';
 import '../theme/app_theme.dart';
+import '../widgets/audio_trim_sheet.dart';
 import '../widgets/editor_tool_panels.dart';
 import '../widgets/sticker_canvas_view.dart';
 import 'finalize_sticker_screen.dart';
@@ -395,13 +396,51 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   Future<void> _pickAudioFile() async {
-    final result = await _audioService.pickAudioFile();
-    if (result == null || !mounted) return;
+    final raw = await _audioService.pickAudioFileRaw();
+    if (raw == null || !mounted) return;
+    await _openAudioTrimAndApply(raw);
+  }
+
+  Future<void> _pickAudioFromVideo() async {
+    final extracted = await _audioService.pickVideoAndExtractAudio();
+    if (!mounted) return;
+    if (extracted == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Video tidak memiliki track audio atau batal dipilih.'),
+        ),
+      );
+      return;
+    }
+    await _openAudioTrimAndApply(extracted);
+  }
+
+  Future<void> _trimCurrentAudio() async {
+    if (!_doc.hasAudio) return;
+    final totalMs = await _audioService.probeFullDurationMs(_doc.audioPath!);
+    if (!mounted) return;
+    await _openAudioTrimAndApply(
+      AudioPickResult(
+        path: _doc.audioPath!,
+        title: _doc.audioTitle ?? 'Audio Stiker',
+        durationMs: totalMs,
+      ),
+    );
+  }
+
+  Future<void> _openAudioTrimAndApply(AudioPickResult source) async {
+    final trimmed = await AudioTrimSheet.show(
+      context,
+      sourcePath: source.path,
+      title: source.title,
+      totalDurationMs: source.durationMs,
+    );
+    if (trimmed == null || !mounted) return;
     _commitDoc(
       _doc.copyWith(
-        audioPath: result.path,
-        audioDurationMs: result.durationMs,
-        audioTitle: result.title,
+        audioPath: trimmed.path,
+        audioDurationMs: trimmed.durationMs,
+        audioTitle: trimmed.title,
       ),
     );
   }
@@ -411,6 +450,15 @@ class _EditorScreenState extends State<EditorScreen>
     if (_isPlayingAudio) {
       await _audioService.stopPlayback();
     } else {
+      // Sync animation loop start with audio playback start
+      if (mounted && _doc.motionPreset != MotionPreset.none) {
+        _motionController.repeat();
+        _motionController.forward(from: 0.0);
+        _motionController.repeat();
+      }
+      if (_sourceUiFrames.length > 1) {
+        setState(() => _activeFrameIndex = 0);
+      }
       await _audioService.playAudio(_doc.audioPath!);
     }
   }
@@ -653,6 +701,8 @@ class _EditorScreenState extends State<EditorScreen>
                     _commitDoc(_doc.copyWith(motionPreset: preset)),
                 onToggleRecordAudio: _toggleRecordAudio,
                 onPickAudioFile: _pickAudioFile,
+                onPickAudioFromVideo: _pickAudioFromVideo,
+                onTrimCurrentAudio: _trimCurrentAudio,
                 onTogglePlayAudio: _togglePlayAudio,
                 onRemoveAudio: () async {
                   await _audioService.stopPlayback();

@@ -16,13 +16,14 @@ flowchart TD
     Sheet -->|Foto Galeri / Kamera| Editor["EditorScreen (Kanvas 512x512 & 8 Tool)"]
     Sheet -->|File GIF| GifDecode["StickerRenderer.decodeGifToFrames (max 24 frame)"]
     GifDecode --> Editor
-    Sheet -->|Video| Trim["VideoTrimScreen (Potong <= 7dtk & Ekstrak Audio)"]
-    Trim -->|extractVideoFrames 8fps + extractAudioFromVideo| Editor
+    Sheet -->|Video| Trim["VideoTrimScreen (Timeline CapCut <= 10dtk & Audio)"]
+    Trim -->|MediaCodec PTS + frameDurationMs aktual| Editor
 
     Editor -->|Tombol Lanjut| Finalize["FinalizeStickerScreen (Nama, Author, Pack, Emoji)"]
-    Finalize -->|Simpan & Encode WebP| Saved["Simpan ke packs.json + WebP + Tray PNG"]
+    Finalize -->|Simpan & Encode WebP + EXIF WA| Saved["Simpan ke packs.json + WebP + Tray PNG"]
     Saved -->|Add to WA| WA["WhatsApp ENABLE_STICKER_PACK"]
-    Saved -->|Mode Hybrid MP4| ShareMP4["FileProvider Share MP4 + AAC"]
+    Saved -->|Jembatan Sound Sticker| Gallery["Movies/StikerKu → Buat Sound Sticker Asli WA"]
+    Home <-->|Export / Import .wastickers & Intent| Archive["StickerArchiveService (ZIP Extended + Audio)"]
 ```
 
 ### Ringkasan Peran Layar
@@ -30,11 +31,11 @@ flowchart TD
 | Layar | File | Tanggung Jawab Utama |
 | :--- | :--- | :--- |
 | `OpeningSplashScreen` | [opening_splash_screen.dart](../lib/screens/opening_splash_screen.dart) | Animasi intro logo peel (`1150ms` entry + `1600ms` pulse) selama `2200ms` dengan dukungan *reduced motion*, lalu transisi ke `HomeScreen`. |
-| `HomeScreen` | [home_screen.dart](../lib/screens/home_screen.dart) | Toggle tema Dark/Light/System, *Quick-Create Strip* (Foto/Kamera/Video/GIF), pencarian pack/author, filter chip (`Semua`, `No Audio`, `With Audio`, `Bergerak`), progress bar `x/3` WA, dan FAB `+ Buat Stiker`. |
-| `PackDetailScreen` | [pack_detail_screen.dart](../lib/screens/pack_detail_screen.dart) | Summary pack + progress bar `x/3` WA, grid 2 kolom isi pack, modal preview stiker full-size, putar audio, bagikan klip MP4, hapus stiker/pack, dan *Add Pack ke WhatsApp*. |
-| `VideoTrimScreen` | [video_trim_screen.dart](../lib/screens/video_trim_screen.dart) | Preview video dengan tombol Play/Pause, timestamp rentang + estimasi frame, `RangeSlider` (`0.4–7.0` detik), toggle ekstrak audio video, dan ekstraksi frame 8 fps + `.m4a`. |
-| `EditorScreen` | [editor_screen.dart](../lib/screens/editor_screen.dart) | Editor interaktif 8 tool (scroll-fade hint), undo/redo stack (`EditorDocument` + slider outline `onChangeEnd`), `PopScope` konfirmasi keluar, *Dark Studio Well*, quick-action bar layer, dan *center snap guides*. |
-| `FinalizeStickerScreen` | [finalize_sticker_screen.dart](../lib/screens/finalize_sticker_screen.dart) | Step indicator 3 tahap (`Edit → Detail & Pack → Kirim WA`), form detail & 1–3 tag emoji, transisi `AnimatedSwitcher`, tombol cepat *"Buat 1 Stiker Lagi ke Pack Ini"* via `EditorFlowResult`, serta ekspor WA/MP4. |
+| `HomeScreen` | [home_screen.dart](../lib/screens/home_screen.dart) | Toggle tema Dark/Light/System, tombol tautan WA di HP (`home_wa_link_btn`), *Quick-Create Strip* (Foto/Kamera/Video/GIF), pencarian pack/author, filter chip, progress bar `x/3` WA, Import/Export `.wastickers`, dan FAB `+ Buat Stiker`. |
+| `PackDetailScreen` | [pack_detail_screen.dart](../lib/screens/pack_detail_screen.dart) | Summary pack + progress bar `x/3` WA, grid 2 kolom isi pack, modal preview sinkron (animasi + audio), jembatan **Buat Sound Sticker Asli di WA**, Export/Import pack & stiker tunggal, hapus stiker/pack, dan *Add Pack ke WhatsApp*. |
+| `VideoTrimScreen` | [video_trim_screen.dart](../lib/screens/video_trim_screen.dart) | Preview 1:1 (toggle **Penuh 1:1** / **Fit Utuh**), Play/Pause & auto-loop ketat `[start..end]`, [CapCutVideoTimeline](../lib/widgets/capcut_video_timeline.dart) (`0.4–10.0` detik) dengan filmstrip thumbnail, toggle audio & **Mode HD Sound Sticker (≤ 950 KB)**, serta ekstraksi PTS-accurate + `.m4a`. |
+| `EditorScreen` | [editor_screen.dart](../lib/screens/editor_screen.dart) | Editor interaktif 8 tool (scroll-fade hint), Audio Studio (*Rekam*, *File Audio*, *Dari Video*, `AudioTrimSheet`, preview sinkron), undo/redo stack (`EditorDocument` + slider outline `onChangeEnd`), `PopScope` konfirmasi keluar, *Dark Studio Well*, quick-action bar layer, dan *center snap guides*. |
+| `FinalizeStickerScreen` | [finalize_sticker_screen.dart](../lib/screens/finalize_sticker_screen.dart) | Step indicator 3 tahap (`Edit → Detail & Pack → Kirim WA`), form detail & 1–3 tag emoji, toggle **Mode HD Sound Sticker (`≤ 950 KB`)**, encoding WebP binary-search + EXIF WhatsApp (`0x5741` + `sound-sha256`), **Kirim Sound Sticker Asli WA (Di HP)**, serta Export Pack `.wastickers`. |
 
 ---
 
@@ -62,7 +63,7 @@ flowchart TD
   - Transform dasar: `imageOffset`, `imageScale`, `imageRotation`, `cropShape`.
   - Cutout & kuas: `cutoutPngBytes` (opsional PNG alpha untuk foto statis), `eraserStrokes`, `outlineWidth`, `outlineColor`, `brushStrokes`.
   - Overlay: `textLayers` (`TextLayer`), `emojiLayers` (`EmojiLayer`).
-  - Efek & suara: `motionPreset`, `audioPath`, `audioDurationMs`, `audioTitle`.
+  - Efek & suara: `motionPreset`, `audioPath`, `audioDurationMs`, `audioTitle`, `highQualitySoundSticker`.
 - `isAnimated`: bernilai `true` jika `sourceFramePaths.length > 1` **atau** `motionPreset != MotionPreset.none`.
 
 ### Pack & Item Persisten ([sticker_pack.dart](../lib/models/sticker_pack.dart), [sticker_item.dart](../lib/models/sticker_item.dart))
@@ -85,13 +86,14 @@ flowchart TD
 │   └── <packIdentifier>/
 │       ├── tray.png                       # Ikon tray pack 96x96 PNG
 │       ├── stk_<ts>.webp                  # File WebP final yang disajikan ke WhatsApp
-│       ├── stk_<ts>_f0..N.png             # Frame PNG 512x512 persisten (untuk ekspor MP4 nanti)
-│       ├── stk_<ts>_audio.<ext>           # Salinan file audio persisten (jika With Audio)
+│       ├── stk_<ts>_f0..N.png             # Frame PNG 512x512 persisten
+│       ├── stk_<ts>_audio.<ext>           # File audio persisten .ogg (Opus 48kHz) / .m4a
 │       └── ph_<ts>.webp                   # Stiker placeholder sementara (jika pakai isi cepat <3)
-├── exports/                               # Output klip video MP4 hasil muxing untuk share ke WA
-└── audio/                                 # Rekaman suara (rec_*.m4a), impor audio, & audio ekstrak video
+├── exports/                               # Arsip pack .wastickers extended
+└── audio/                                 # Rekaman suara (rec_*.m4a), audio trim (.ogg/.m4a), & ekstrak video
 ```
 
+- **Export/Import Engine ([sticker_archive_service.dart](../lib/services/sticker_archive_service.dart))**: Mengemas & membongkar paket `.wastickers` extended (`title.txt`, `author.txt`, `tray.png`, `*.webp`, `stikerku_manifest.json`, `audio/*`), memvalidasi chunk RIFF WebP & EXIF `0x5741`, serta melakukan auto-normalize (512×512 WebP) dan auto-split (campuran statis/bergerak atau >30 stiker) melalui `ImportPreviewSheet`.
 - **Preferensi**: `SharedPreferences` menyimpan key `stikerku_last_author` agar input *Author By* terisi otomatis pada pembuatan stiker berikutnya.
 - **Cache Invalidation WhatsApp**: `upsertPack()` dan `deleteStickerFromPack()` otomatis menaikkan `imageDataVersion` (`+1`) setiap pack disimpan atau dimodifikasi.
 - **Placeholder Otomatis**: `fillPlaceholdersForWhatsApp()` membuat stiker badge sementara (statis 1 frame atau bergerak 6 frame pada `130ms`) hingga jumlah stiker pack mencapai minimal 3.

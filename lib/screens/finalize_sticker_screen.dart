@@ -15,6 +15,8 @@ import '../services/sticker_renderer.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/checkerboard_painter.dart';
+import '../widgets/export_options_sheet.dart';
+import '../widgets/sound_sticker_wa_sheet.dart';
 import '../widgets/whatsapp_export_helper.dart';
 
 class FinalizeStickerScreen extends StatefulWidget {
@@ -52,8 +54,8 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
   final List<String> _selectedEmojis = ['😂', '✨'];
 
   bool _isSaving = false;
-  bool _isSharingMp4 = false;
   bool _isPlayingAudio = false;
+  late bool _highQualitySoundSticker = widget.document.highQualitySoundSticker;
   StreamSubscription<PlayerState>? _playerSub;
 
   StickerPack? _savedPack;
@@ -203,16 +205,42 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
         persistedFrames.add(dest);
       }
 
+      String? persistedAudioPath;
+      if (widget.document.hasAudio &&
+          await File(widget.document.audioPath!).exists()) {
+        final ext = widget.document.audioPath!.split('.').last;
+        final destAudio = '${packDir.path}/${stickerId}_audio.$ext';
+        await File(widget.document.audioPath!).copy(destAudio);
+        persistedAudioPath = destAudio;
+      }
+
+      final emojis =
+          _selectedEmojis.isEmpty ? const ['😀', '✨'] : List.of(_selectedEmojis);
+      final exifMetadata = <String, dynamic>{
+        'packId': targetPack.identifier,
+        'packName': targetPack.name,
+        'publisher': authorName,
+        'emojis': emojis,
+        'audioPath': ?persistedAudioPath,
+      };
+
       if (widget.document.isAnimated && persistedFrames.length > 1) {
+        final maxBytes =
+            (_highQualitySoundSticker && widget.document.hasAudio)
+                ? 950 * 1024
+                : 495 * 1024;
         await NativeBridgeService.encodeAnimatedWebP(
           framePaths: persistedFrames,
           frameDurationMs: _frameDurationMs,
           outputPath: webpOutPath,
+          exifMetadata: exifMetadata,
+          maxBytes: maxBytes,
         );
       } else {
         await NativeBridgeService.encodeStaticWebP(
           inputPath: persistedFrames.first,
           outputPath: webpOutPath,
+          exifMetadata: exifMetadata,
         );
       }
 
@@ -224,21 +252,11 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
         );
       }
 
-      String? persistedAudioPath;
-      if (widget.document.hasAudio &&
-          await File(widget.document.audioPath!).exists()) {
-        final ext = widget.document.audioPath!.split('.').last;
-        final destAudio = '${packDir.path}/${stickerId}_audio.$ext';
-        await File(widget.document.audioPath!).copy(destAudio);
-        persistedAudioPath = destAudio;
-      }
-
       final newItem = StickerItem(
         id: stickerId,
         name: stickerName,
         imageFile: webpFileName,
-        emojis:
-            _selectedEmojis.isEmpty ? const ['😀'] : List.of(_selectedEmojis),
+        emojis: emojis,
         type: widget.document.stickerType,
         audioPath: persistedAudioPath,
         audioDurationMs: widget.document.audioDurationMs,
@@ -297,49 +315,14 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
     }
   }
 
-  Future<void> _shareHybridMp4WithAudio() async {
+  Future<void> _openSoundStickerWaBridge() async {
     final sticker = _savedSticker;
-    final audioPath = sticker?.audioPath ?? widget.document.audioPath;
-    final frames = sticker?.renderedFramePaths.isNotEmpty == true
-        ? sticker!.renderedFramePaths
-        : _previewPngPaths;
-
-    if (audioPath == null || frames.isEmpty) return;
-
-    setState(() => _isSharingMp4 = true);
-    try {
-      final exportsDir = await widget.storage.getExportsDir();
-      final outMp4 =
-          '${exportsDir.path}/stikerku_audio_${DateTime.now().millisecondsSinceEpoch}.mp4';
-      final mp4Path = await NativeBridgeService.createLoopingMp4WithAudio(
-        framePaths: frames,
-        frameDurationMs: _frameDurationMs,
-        audioPath: audioPath,
-        outputPath: outMp4,
-      );
-      await NativeBridgeService.shareFileToWhatsApp(
-        filePath: mp4Path,
-        mimeType: 'video/mp4',
-        caption:
-            '${_stickerNameCtrl.text.trim()} • by ${_authorCtrl.text.trim()} (StikerKu)',
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal membuat video bersuara: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isSharingMp4 = false);
-    }
-  }
-
-  Future<void> _shareAudioOnly() async {
-    final audioPath = _savedSticker?.audioPath ?? widget.document.audioPath;
-    if (audioPath == null) return;
-    await NativeBridgeService.shareFileToWhatsApp(
-      filePath: audioPath,
-      mimeType: 'audio/*',
+    if (sticker == null) return;
+    await SoundStickerWaSheet.show(
+      context,
+      item: sticker,
+      pack: _savedPack,
+      storage: widget.storage,
     );
   }
 
@@ -573,6 +556,43 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                     onChanged: (v) => setState(() => _selectedPackId = v),
                   ),
                 const SizedBox(height: AppSpacing.lg),
+                if (widget.document.isAnimated && widget.document.hasAudio) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceElevated,
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      border: Border.all(
+                        color: _highQualitySoundSticker
+                            ? tokens.audioAmber
+                            : tokens.borderSubtle,
+                      ),
+                    ),
+                    child: SwitchListTile(
+                      key: const Key('finalize_hd_sound_toggle'),
+                      contentPadding: EdgeInsets.zero,
+                      value: _highQualitySoundSticker,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _highQualitySoundSticker = v);
+                      },
+                      title: Text(
+                        'Mode HD Sound Sticker (≤ 950 KB)',
+                        style: textTheme.titleSmall,
+                      ),
+                      subtitle: Text(
+                        'Lebih tajam untuk Kirim Langsung 🔊 di HP; standar Pack WA tetap ≤ 495 KB',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                ],
                 Text(
                   'Tag Emoji WhatsApp (maks 3)',
                   style: textTheme.labelSmall,
@@ -728,53 +748,45 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Mode Hybrid: Stiker With Audio',
+                  'Sound Sticker Siap Dipakai',
                   style: textTheme.titleSmall?.copyWith(
                     color: tokens.audioAmber,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Karena stiker WebP WA tidak mengeluarkan suara, Anda bisa membagikan stiker ini sebagai klip video pendek bersuara (MP4) ke chat WA!',
+                  'WebP sudah disisipi EXIF WhatsApp (sound-sha256) & track suara Ogg/M4A. Gunakan tombol di bawah untuk menjadikannya Sound Sticker asli ber-ikon speaker di WhatsApp.',
                   style: textTheme.bodySmall?.copyWith(
                     color: tokens.textSecondary,
                   ),
                 ),
                 const SizedBox(height: AppSpacing.md),
                 ElevatedButton.icon(
-                  onPressed:
-                      _isSharingMp4 ? null : _shareHybridMp4WithAudio,
+                  key: const Key('finalize_sound_sticker_wa_btn'),
+                  onPressed: _openSoundStickerWaBridge,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: tokens.audioAmber,
                     foregroundColor: tokens.onAudioAmber,
                   ),
-                  icon: _isSharingMp4
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: tokens.onAudioAmber,
-                          ),
-                        )
-                      : const Icon(Icons.video_library_rounded),
-                  label: Text(
-                    _isSharingMp4
-                        ? 'Membuat Klip MP4 Bersuara...'
-                        : 'Bagikan Klip Bersuara ke WA (MP4)',
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                OutlinedButton.icon(
-                  onPressed: _shareAudioOnly,
-                  icon: const Icon(Icons.music_note_rounded, size: 18),
-                  label: const Text('Bagikan File Suaranya Saja'),
+                  icon: const Icon(Icons.volume_up_rounded),
+                  label: const Text('Buat Sound Sticker Asli di WA'),
                 ),
               ],
             ),
           ),
         ],
-        const SizedBox(height: AppSpacing.md),
+        const SizedBox(height: AppSpacing.sm),
+        OutlinedButton.icon(
+          key: const Key('finalize_export_pack_btn'),
+          onPressed: () => ExportOptionsSheet.showForPack(
+            context,
+            pack: pack,
+            storage: widget.storage,
+          ),
+          icon: const Icon(Icons.ios_share_rounded),
+          label: const Text('Export Pack (.wastickers)'),
+        ),
+        const SizedBox(height: AppSpacing.sm),
         OutlinedButton.icon(
           onPressed: () =>
               Navigator.pop(context, const EditorFlowResult(saved: true)),

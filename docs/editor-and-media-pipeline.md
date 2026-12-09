@@ -24,7 +24,7 @@ Didefinisikan di `EditorScreen` dan `EditorToolPanel` ([editor_tool_panels.dart]
 5. **`text`**: Modal bottom sheet `showTextLayerDialog` dengan 4 gaya font (`impact`/Tebal WA, `italic`, `serif`, `mono`), warna teks, warna outline teks, dan latar label pill opsional (tanpa latar / gelap / hijau emerald). Ketuk dua kali teks terpilih di kanvas untuk mengedit ulang.
 6. **`emoji`**: 24 emoji cepat (`EditorPalettes.emojis`) yang dapat ditambah ke kanvas, digeser, di-zoom (`0.35..3.5`), diputar, atau dihapus saat terpilih.
 7. **`motion`**: 6 preset animasi (`MotionPreset`) untuk mengubah foto statis menjadi stiker bergerak (`Animated WebP`), atau menambah efek tambahan pada sumber Video/GIF.
-8. **`audio`**: Rekam suara langsung, pilih file audio eksternal, putar/hentikan preview audio, atau hapus audio untuk kembali ke mode `No Audio`.
+8. **`audio` (Audio Studio)**: Rekam suara langsung, pilih file audio eksternal, atau **ekstrak audio langsung dari Video**, memotong segmen `1–10 detik` via [AudioTrimSheet](../lib/widgets/audio_trim_sheet.dart) dengan waveform visual, putar **Preview Sinkron** (animasi kanvas di-reset ke fase `0.0`), atau hapus audio untuk kembali ke `No Audio`.
 
 Hit-test overlay pada kanvas memeriksa `textLayers` dari atas ke bawah (`reversed`), lalu `emojiLayers`, dan jika tidak ada yang terkena maka gesture menggeser/memutar gambar dasar (`base`).
 
@@ -73,10 +73,13 @@ Kedua metode otomatis (`Auto Cutout AI` & `Magic Wand`) **dinonaktifkan pada sum
 
 ## 4. Pipeline Audio, Video, dan GIF
 
-- **Audio ([audio_service.dart](../lib/services/audio_service.dart))**:
-  - **Rekam**: Meminta izin `Permission.microphone`, merekam format **AAC-LC** (`96 kbps`, `44100 Hz`) ke `<filesDir>/audio/rec_<ts>.m4a`. Di `EditorScreen`, timer otomatis menghentikan rekaman pada **15 detik**; durasi di-clamp `500..15000 ms`.
-  - **Pilih File**: Menggunakan `FilePicker.pickFile(type: FileType.audio)`, menyalin file ke `<filesDir>/audio/audio_<ts>.<ext>`, lalu mengukur durasi via `AudioPlayer.getDuration()` (fallback `3000 ms`, clamp `500..15000 ms`).
+- **Audio ([audio_service.dart](../lib/services/audio_service.dart) & [audio_trim_sheet.dart](../lib/widgets/audio_trim_sheet.dart))**:
+  - **Rekam**: Meminta izin `Permission.microphone`, merekam format **AAC-LC** (`96 kbps`, `44100 Hz`) ke `<filesDir>/audio/rec_<ts>.m4a` (otomatis stop di **15 detik**).
+  - **Pilih File Audio / Ekstrak Audio dari Video (`pickAudioFileRaw`, `pickVideoAndExtractAudio`)**: Mengambil durasi penuh asli via `getAudioDurationMs`, mengekstrak audio video (maks 60 detik awal), lalu membuka `AudioTrimSheet` (`1–10 detik`) dengan waveform dari `extractAudioWaveform` dan memotongnya ke format **Ogg/Opus 48 kHz mono** (API 29+) atau fallback `.m4a` AAC-LC via `trimAudioForSticker`.
+  - **Play Range & Sync**: `playRange(path, startMs, endMs)` + `onPositionChanged` menggerakkan playhead waveform secara real-time.
+- **Archive `.wastickers` Extended ([sticker_archive_service.dart](../lib/services/sticker_archive_service.dart))**:
+  - Memeriksa header RIFF WebP (`VP8X`, `ANIM`/`ANMF`, `VP8 `, `VP8L`, dan `EXIF` tag `0x5741`), mengekspor pack berisi audio & manifest StikerKu ke `.wastickers`, dan menormalisasi/memisah arsip impor campuran atau `> 30` stiker.
 - **GIF Import (`StickerRenderer.decodeGifToFrames`)**:
   - Menggunakan `img.GifDecoder` untuk memecah frame GIF, melakukan sampling maksimal **24 frame** (memakai `stride = ceil(frames / 24)`), crop tengah menjadi `512×512` PNG ke temp dir, dan menghitung `frameDurationMs` rata-rata (`60..400 ms`).
-- **Video Import ([video_trim_screen.dart](../lib/screens/video_trim_screen.dart))**:
-  - Memutar video sumber via `video_player`, membatasi rentang seleksi `0.4–7.0` detik, lalu memanggil `NativeBridgeService.extractVideoFrames(..., fps: 8)` dan opsional `extractAudioFromVideo(...)` sebelum membuka `EditorScreen`.
+- **Video Import ([video_trim_screen.dart](../lib/screens/video_trim_screen.dart) & [capcut_video_timeline.dart](../lib/widgets/capcut_video_timeline.dart))**:
+  - Memutar video sumber via `video_player` dengan auto-loop ketat di dalam `[start .. end]` (`0.4–10.0` detik), dilengkapi **CapCut-style Timeline** (filmstrip thumbnail dari `extractVideoTimelineThumbnails`, handle kiri/kanan, geser blok pilihan tengah, dan playhead putih sinkron), toggle rasio **Penuh 1:1** (`crop`) vs **Fit Utuh** (`contain`), serta toggle **Mode HD Sound Sticker (≤ 950 KB)** sebelum ekstraksi frame PTS-akurat (`MediaCodec`) + `extractAudioFromVideo`.
