@@ -9,6 +9,7 @@ import '../services/audio_service.dart';
 import '../services/native_bridge_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
+import 'stiker_ui.dart';
 
 class AudioTrimSheet extends StatefulWidget {
   final String sourcePath;
@@ -254,38 +255,11 @@ class _AudioTrimSheetState extends State<AudioTrimSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: tokens.borderSubtle,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Row(
-              children: [
-                Icon(Icons.graphic_eq_rounded, color: tokens.audioAmber),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Potong Audio Stiker', style: textTheme.titleMedium),
-                      Text(
-                        '${widget.title} • Pilih 1–10 detik terbaik',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: tokens.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+            SheetScaffoldHeader(
+              title: 'Potong Audio Stiker',
+              subtitle: '${widget.title} • Pilih 1–10 detik terbaik',
+              icon: Icons.graphic_eq_rounded,
+              accentColor: tokens.audioAmber,
             ),
             const SizedBox(height: AppSpacing.lg),
             Container(

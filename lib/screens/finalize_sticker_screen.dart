@@ -17,6 +17,7 @@ import '../theme/app_theme.dart';
 import '../widgets/checkerboard_painter.dart';
 import '../widgets/export_options_sheet.dart';
 import '../widgets/sound_sticker_wa_sheet.dart';
+import '../widgets/stiker_ui.dart';
 import '../widgets/whatsapp_export_helper.dart';
 
 class FinalizeStickerScreen extends StatefulWidget {
@@ -352,7 +353,7 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Nama Stiker & Author By'),
+        title: const Text('Simpan & Publikasikan'),
         leading: IconButton(
           tooltip: 'Kembali',
           icon: const Icon(Icons.arrow_back_rounded),
@@ -371,13 +372,8 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                 currentStep: isSaved ? 3 : 2,
               ),
               const SizedBox(height: AppSpacing.md),
-              Container(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceCard,
-                  borderRadius: BorderRadius.circular(AppRadius.xl),
-                  border: Border.all(color: tokens.borderSubtle),
-                ),
+              StudioSurfaceCard(
+                radius: AppRadius.xl,
                 child: Column(
                   children: [
                     Container(
@@ -386,7 +382,14 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                       decoration: BoxDecoration(
                         color: tokens.studioCanvasBg,
                         borderRadius: BorderRadius.circular(AppRadius.lg),
-                        border: Border.all(color: tokens.borderSubtle),
+                        border: Border.all(color: tokens.borderHighlight),
+                        boxShadow: [
+                          BoxShadow(
+                            color: tokens.shadowColor,
+                            blurRadius: 18,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(19),
@@ -417,7 +420,7 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                       runSpacing: 6,
                       alignment: WrapAlignment.center,
                       children: [
-                        _TypePill(
+                        StatusPill(
                           label: stickerType.label,
                           color: stickerType.isAnimated
                               ? tokens.animatedViolet
@@ -464,9 +467,13 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
       autovalidateMode: AutovalidateMode.onUserInteraction,
       child: Column(
         key: const ValueKey('finalize_form'),
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-                Text('Detail Stiker', style: textTheme.titleMedium),
+          StudioSurfaceCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const StudioSectionHeader(title: 'Informasi Stiker'),
                 const SizedBox(height: AppSpacing.md),
                 TextFormField(
                   key: const Key('input_sticker_name'),
@@ -493,9 +500,16 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                       ? 'Author By tidak boleh kosong'
                       : null,
                 ),
-                const SizedBox(height: AppSpacing.lg),
-                Text('Pilih Sticker Pack', style: textTheme.titleSmall),
-                const SizedBox(height: 4),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          StudioSurfaceCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const StudioSectionHeader(title: 'Pilih Sticker Pack'),
+                const SizedBox(height: 6),
                 Text(
                   widget.document.isAnimated
                       ? 'Khusus Pack Stiker Bergerak (aturan pemisahan WA)'
@@ -560,8 +574,8 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                         .toList(),
                     onChanged: (v) => setState(() => _selectedPackId = v),
                   ),
-                const SizedBox(height: AppSpacing.lg),
                 if (widget.document.isAnimated && widget.document.hasAudio) ...[
+                  const SizedBox(height: AppSpacing.lg),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -596,8 +610,8 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.md),
                 ],
+                const SizedBox(height: AppSpacing.lg),
                 Text(
                   'Tag Emoji WhatsApp (maks 3)',
                   style: textTheme.labelSmall,
@@ -624,34 +638,36 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
                     );
                   }).toList(),
                 ),
-                const SizedBox(height: 22),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    key: const Key('finalize_save_btn'),
-                    onPressed: (_isRenderingPreview || _isSaving)
-                        ? null
-                        : _saveSticker,
-                    icon: _isSaving
-                        ? SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.2,
-                              color: tokens.onEmerald,
-                            ),
-                          )
-                        : const Icon(Icons.check_circle_rounded),
-                    label: Text(
-                      _isSaving
-                          ? 'Menyimpan & Mengompresi WebP...'
-                          : 'Simpan Stiker ke Pack',
-                    ),
-                  ),
-                ),
               ],
             ),
-          );
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              key: const Key('finalize_save_btn'),
+              onPressed:
+                  (_isRenderingPreview || _isSaving) ? null : _saveSticker,
+              icon: _isSaving
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: tokens.onEmerald,
+                      ),
+                    )
+                  : const Icon(Icons.check_circle_rounded),
+              label: Text(
+                _isSaving
+                    ? 'Menyimpan & Mengompresi WebP...'
+                    : 'Simpan Stiker ke Pack',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildSavedSection(StikerKuTokens tokens, TextTheme textTheme) {
@@ -864,33 +880,6 @@ class _FinalizeStepIndicator extends StatelessWidget {
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _TypePill extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _TypePill({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
-      ),
-      child: Text(
-        label,
-        style: textTheme.labelSmall?.copyWith(
-          color: color,
-          fontWeight: FontWeight.w800,
-        ),
       ),
     );
   }

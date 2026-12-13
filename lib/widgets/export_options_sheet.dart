@@ -10,6 +10,7 @@ import '../services/sticker_archive_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import 'sound_sticker_wa_sheet.dart';
+import 'stiker_ui.dart';
 
 class ExportOptionsSheet {
   static Future<void> showForPack(
@@ -18,7 +19,6 @@ class ExportOptionsSheet {
     StorageService storage = const StorageService(),
   }) {
     final tokens = AppTheme.tokens(context);
-    final textTheme = Theme.of(context).textTheme;
     final archiveService = StickerArchiveService(storage: storage);
 
     Future<void> runExport({required bool saveToDownloads}) async {
@@ -73,12 +73,12 @@ class ExportOptionsSheet {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _HandleBar(tokens: tokens),
-              Text('Export Pack "${pack.name}"', style: textTheme.titleLarge),
-              const SizedBox(height: 4),
-              Text(
-                'Format .wastickers extended — membawa semua stiker WebP, metadata, dan audio StikerKu.',
-                style: textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+              SheetScaffoldHeader(
+                title: 'Export Pack "${pack.name}"',
+                subtitle:
+                    'Format .wastickers extended — membawa semua stiker WebP, metadata, dan audio StikerKu.',
+                icon: Icons.ios_share_rounded,
+                accentColor: tokens.emerald,
               ),
               const SizedBox(height: AppSpacing.lg),
               _ExportTile(
@@ -112,7 +112,6 @@ class ExportOptionsSheet {
     StorageService storage = const StorageService(),
   }) {
     final tokens = AppTheme.tokens(context);
-    final textTheme = Theme.of(context).textTheme;
 
     Future<void> handleSingleFile({
       required String sourcePath,
@@ -175,8 +174,11 @@ class ExportOptionsSheet {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _HandleBar(tokens: tokens),
-              Text('Export "${item.name}"', style: textTheme.titleLarge),
+              SheetScaffoldHeader(
+                title: 'Export "${item.name}"',
+                icon: Icons.ios_share_rounded,
+                accentColor: tokens.emerald,
+              ),
               const SizedBox(height: AppSpacing.md),
               if (item.hasAudio) ...[
                 _ExportTile(
@@ -284,27 +286,6 @@ class ExportOptionsSheet {
   }
 }
 
-class _HandleBar extends StatelessWidget {
-  final StikerKuTokens tokens;
-
-  const _HandleBar({required this.tokens});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Container(
-        width: 40,
-        height: 4,
-        margin: const EdgeInsets.only(bottom: 14),
-        decoration: BoxDecoration(
-          color: tokens.borderSubtle,
-          borderRadius: BorderRadius.circular(2),
-        ),
-      ),
-    );
-  }
-}
-
 class _ExportTile extends StatelessWidget {
   final IconData icon;
   final Color color;
@@ -344,9 +325,12 @@ class _ExportTile extends StatelessWidget {
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                backgroundColor: color.withValues(alpha: 0.16),
-                child: Icon(icon, color: color, size: 22),
+              TintedIconWell(
+                icon: icon,
+                color: color,
+                size: 42,
+                iconSize: 21,
+                isCircle: true,
               ),
               const SizedBox(width: 12),
               Expanded(

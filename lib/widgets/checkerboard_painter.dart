@@ -10,8 +10,8 @@ class CheckerboardPainter extends CustomPainter {
 
   const CheckerboardPainter({
     this.cellSize = 14,
-    this.lightColor = const Color(0xFF1F2B34),
-    this.darkColor = const Color(0xFF151E25),
+    this.lightColor = AppPrimitives.slate775,
+    this.darkColor = AppPrimitives.slate725,
   });
 
   factory CheckerboardPainter.forTokens(

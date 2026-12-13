@@ -5,6 +5,7 @@ import '../models/editor_layer.dart';
 import '../models/sticker_type.dart';
 import '../theme/app_theme.dart';
 import 'sticker_canvas_view.dart';
+import 'stiker_ui.dart';
 
 class EditorPalettes {
   static const List<Color> colors = [
@@ -64,48 +65,48 @@ Future<TextLayer?> showTextLayerDialog(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          existing == null ? 'Tambah Teks Stiker' : 'Edit Teks',
-                          style: textTheme.titleLarge,
+                  SheetScaffoldHeader(
+                    title: existing == null ? 'Tambah Teks Stiker' : 'Edit Teks',
+                    icon: Icons.text_fields_rounded,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Batal'),
                         ),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Batal'),
-                      ),
-                      const SizedBox(width: 4),
-                      ElevatedButton(
-                        onPressed: () {
-                          final text = controller.text.trim();
-                          if (text.isEmpty) {
-                            HapticFeedback.vibrate();
-                            setModalState(() {
-                              errorText = 'Tulis minimal 1 huruf untuk stiker.';
-                            });
-                            return;
-                          }
-                          HapticFeedback.lightImpact();
-                          final layer = (existing ??
-                                  TextLayer(
-                                    id: 'txt_${DateTime.now().millisecondsSinceEpoch}',
-                                    text: text,
-                                  ))
-                              .copyWith(
-                            text: text,
-                            textColor: textColor,
-                            strokeColor: strokeColor,
-                            backgroundColor: bgColor,
-                            clearBackground: bgColor == null,
-                            fontStyleKey: fontKey,
-                          );
-                          Navigator.pop(ctx, layer);
-                        },
-                        child: const Text('Pasang'),
-                      ),
-                    ],
+                        const SizedBox(width: 4),
+                        ElevatedButton(
+                          onPressed: () {
+                            final text = controller.text.trim();
+                            if (text.isEmpty) {
+                              HapticFeedback.vibrate();
+                              setModalState(() {
+                                errorText =
+                                    'Tulis minimal 1 huruf untuk stiker.';
+                              });
+                              return;
+                            }
+                            HapticFeedback.lightImpact();
+                            final layer = (existing ??
+                                    TextLayer(
+                                      id: 'txt_${DateTime.now().millisecondsSinceEpoch}',
+                                      text: text,
+                                    ))
+                                .copyWith(
+                              text: text,
+                              textColor: textColor,
+                              strokeColor: strokeColor,
+                              backgroundColor: bgColor,
+                              clearBackground: bgColor == null,
+                              fontStyleKey: fontKey,
+                            );
+                            Navigator.pop(ctx, layer);
+                          },
+                          child: const Text('Pasang'),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: AppSpacing.md),
                   TextField(
@@ -172,8 +173,8 @@ Future<TextLayer?> showTextLayerDialog(
                           HapticFeedback.selectionClick();
                           setModalState(() {
                             bgColor = bgColor == null
-                                ? const Color(0xFF0B1014)
-                                : (bgColor == const Color(0xFF0B1014)
+                                ? AppPrimitives.slate950
+                                : (bgColor == AppPrimitives.slate950
                                     ? StikerKuTokens.dark.emerald
                                     : null);
                           });

@@ -34,17 +34,13 @@ Hit-test overlay pada kanvas memeriksa `textLayers` dari atas ke bawah (`reverse
 
 Kedua metode otomatis (`Auto Cutout AI` & `Magic Wand`) **dinonaktifkan pada sumber multi-frame** (Video/GIF) di UI editor.
 
-1. **`SegmentationService.autoCutoutPortrait(Uint8List)`**:
-   - Mendekode gambar dengan package `image` (`img.decodeImage`), mengecilkan dimensi terpanjang maksimal `1024px` untuk kecepatan dan akurasi ML Kit, lalu menulis PNG sementara ke direktori temp.
-   - Menjalankan `SelfieSegmenter(mode: SegmenterMode.single, enableRawSizeMask: false)` secara offline.
-   - Melakukan *alpha feathering* berdasarkan confidence mask ML Kit:
-     - `score <= 0.35` → transparan penuh (`factor = 0.0`).
-     - `score >= 0.65` → opak penuh (`factor = 1.0`).
-     - `0.35 < score < 0.65` → interpolasi linear `(score - 0.35) / 0.30`.
-   - Jika piksel foreground `< 1%` dari total piksel (`w * h * 0.01`), fungsi mengembalikan `null` sehingga UI menampilkan pesan saran untuk memakai Magic Wand / Hapus Manual.
-2. **`SegmentationService.magicWandCutout({sourceImageBytes, normalizedTap, tolerance = 48})`**:
-   - Menjalankan BFS 4-tetangga pada koordinat tap ternormalisasi (`0.0..1.0`) menggunakan jarak warna Euclidean kuadrat di ruang RGB (`tolSq = tolerance * tolerance * 3`).
-   - Piksel dengan `ratio = sqrt(distSq / tolSq) > 0.82` diberi *soft feathering* (`((ratio - 0.82) / 0.18 * 140)`), sisanya dibuat transparan (`alpha = 0`).
+1. **`SegmentationService.autoCutoutSmart(Uint8List)`** *(dan alias kompatibilitas `autoCutoutPortrait`)*:
+   - Memanggil `img.bakeOrientation` agar rotasi EXIF kamera benar, mengecilkan dimensi terpanjang maksimal `1024px`, lalu membongkar pekerjaan decode/resize/PNG-encode di background **`Isolate.run(...)`**.
+   - Menjalankan `SelfieSegmenter(mode: SegmenterMode.single, enableRawSizeMask: true)` secara offline; jika subjek manusia terdeteksi (`1.5%..98.5%` foreground), menerapkan **interpolasi bilinear** dan *smoothstep alpha feathering* (`0.30..0.72`) di background Isolate.
+   - Jika ML Kit tidak mendeteksi manusia (objek/hewan/meme/produk), otomatis menjalankan **`smartBorderCutout`** di Isolate: sampling warna perimeter untuk mendeteksi warna latar dominan, flood-fill BFS adaptif dari tepi dengan *edge feathering* & 1-pass `3×3` smoothing (mengembalikan `null` bila background terlalu menyatu).
+2. **`SegmentationService.magicWandCutoutAsync({sourceImageBytes, normalizedTap, tolerance = 48})`**:
+   - Menjalankan `img.bakeOrientation` + cap `1024px` + BFS 4-tetangga di background **`Isolate.run(...)`** (dengan varian sinkron `magicWandCutout` tetap tersedia untuk uji langsung).
+   - Piksel dengan `ratio = sqrt(distSq / tolSq) > 0.82` diberi *soft feathering*, sisanya dibuat transparan (`alpha = 0`).
 
 ---
 
@@ -80,6 +76,6 @@ Kedua metode otomatis (`Auto Cutout AI` & `Magic Wand`) **dinonaktifkan pada sum
 - **Archive `.wastickers` Extended ([sticker_archive_service.dart](../lib/services/sticker_archive_service.dart))**:
   - Memeriksa header RIFF WebP (`VP8X`, `ANIM`/`ANMF`, `VP8 `, `VP8L`, dan `EXIF` tag `0x5741`), mengekspor pack berisi audio & manifest StikerKu ke `.wastickers`, dan menormalisasi/memisah arsip impor campuran atau `> 30` stiker.
 - **GIF Import (`StickerRenderer.decodeGifToFrames`)**:
-  - Menggunakan `img.GifDecoder` untuk memecah frame GIF, melakukan sampling maksimal **24 frame** (memakai `stride = ceil(frames / 24)`), crop tengah menjadi `512×512` PNG ke temp dir, dan menghitung `frameDurationMs` rata-rata (`60..400 ms`).
+  - Menggunakan `Isolate.run(...)` dan `img.GifDecoder` untuk memecah frame GIF di background tanpa memblokir UI, melakukan sampling maksimal **24 frame** (`stride = ceil(frames / 24)`), crop tengah menjadi `512×512` PNG ke temp dir, dan menghitung `frameDurationMs` rata-rata (`60..400 ms`).
 - **Video Import ([video_trim_screen.dart](../lib/screens/video_trim_screen.dart) & [capcut_video_timeline.dart](../lib/widgets/capcut_video_timeline.dart))**:
   - Memutar video sumber via `video_player` dengan auto-loop ketat di dalam `[start .. end]` (`0.4–10.0` detik), dilengkapi **CapCut-style Timeline** (filmstrip thumbnail dari `extractVideoTimelineThumbnails`, handle kiri/kanan, geser blok pilihan tengah, dan playhead putih sinkron), pemilih FPS (**Auto / 10 / 12 / 15 / 20 FPS** hingga 200 frame), toggle rasio **Penuh 1:1** (`crop`) vs **Fit Utuh** (`contain`), serta toggle **Mode HD Sound Sticker (≤ 950 KB)** sebelum ekstraksi frame PTS-akurat (`MediaCodec`) + `extractAudioFromVideo`.

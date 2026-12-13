@@ -12,6 +12,7 @@ import '../models/editor_layer.dart';
 import '../models/sticker_item.dart';
 import '../models/sticker_pack.dart';
 import '../models/sticker_type.dart';
+import '../services/app_update_service.dart';
 import '../services/audio_service.dart';
 import '../services/native_bridge_service.dart';
 import '../services/sticker_archive_service.dart';
@@ -19,11 +20,13 @@ import '../services/sticker_renderer.dart';
 import '../services/storage_service.dart';
 import '../services/theme_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_alerts.dart';
 import '../widgets/checkerboard_painter.dart';
 import '../widgets/export_options_sheet.dart';
 import '../widgets/import_preview_sheet.dart';
 import '../widgets/media_source_sheet.dart';
 import '../widgets/sound_sticker_wa_sheet.dart';
+import '../widgets/stiker_ui.dart';
 import '../widgets/whatsapp_export_helper.dart';
 import 'changelog_screen.dart';
 import 'editor_screen.dart';
@@ -33,11 +36,13 @@ import 'video_trim_screen.dart';
 class HomeScreen extends StatefulWidget {
   final StorageService storage;
   final ThemeController? themeController;
+  final bool enableStartupUpdateCheck;
 
   const HomeScreen({
     super.key,
     this.storage = const StorageService(),
     this.themeController,
+    this.enableStartupUpdateCheck = true,
   });
 
   @override
@@ -75,7 +80,19 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshWaLinkStatus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkPendingIncomingFile();
+      unawaited(StorageService.cleanupStaleTempCache());
+      if (widget.enableStartupUpdateCheck) {
+        unawaited(_checkForAppUpdateSilently());
+      }
     });
+  }
+
+  Future<void> _checkForAppUpdateSilently() async {
+    if (!await NativeBridgeService.isInternetAvailable()) return;
+    final info = await AppUpdateService.checkForUpdate(respectDismissed: true);
+    if (info != null && mounted) {
+      await showAppUpdateAlert(context, info: info);
+    }
   }
 
   Future<void> _refreshWaLinkStatus() async {
@@ -163,54 +180,89 @@ class _HomeScreenState extends State<HomeScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: tokens.borderSubtle,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              Text('Import Stiker ke StikerKu', style: textTheme.titleLarge),
-              const SizedBox(height: 4),
-              Text(
-                'Mendukung file .wastickers, .zip, .webp (statis/animasi), PNG, dan JPG.',
-                style: textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+              const SheetScaffoldHeader(
+                title: 'Import Stiker ke StikerKu',
+                subtitle:
+                    'Mendukung file .wastickers, .zip, .webp (statis/animasi), PNG, dan JPG.',
+                icon: Icons.file_download_rounded,
               ),
               const SizedBox(height: AppSpacing.lg),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                ),
-                leading: CircleAvatar(
-                  backgroundColor: tokens.emerald.withValues(alpha: 0.16),
-                  child: Icon(
-                    Icons.folder_zip_rounded,
-                    color: tokens.emeraldBright,
-                  ),
-                ),
-                title: const Text('Import Pack (.wastickers / .zip)'),
-                subtitle: const Text('Muat seluruh stiker, metadata, & audio'),
+              StudioSurfaceCard(
+                padding: EdgeInsets.zero,
                 onTap: () => Navigator.pop(ctx, true),
-              ),
-              const SizedBox(height: 6),
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                ),
-                leading: CircleAvatar(
-                  backgroundColor: tokens.audioAmber.withValues(alpha: 0.16),
-                  child: Icon(
-                    Icons.sticky_note_2_rounded,
-                    color: tokens.audioAmber,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      TintedIconWell(
+                        icon: Icons.folder_zip_rounded,
+                        color: tokens.emeraldBright,
+                        isCircle: true,
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Import Pack (.wastickers / .zip)',
+                              style: textTheme.titleSmall,
+                            ),
+                            Text(
+                              'Muat seluruh stiker, metadata, & audio',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tokens.textSecondary,
+                      ),
+                    ],
                   ),
                 ),
-                title: const Text('Import Stiker Tunggal (.webp / Gambar)'),
-                subtitle: const Text('Otomatis normalisasi ke 512×512 WebP'),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              StudioSurfaceCard(
+                padding: EdgeInsets.zero,
                 onTap: () => Navigator.pop(ctx, false),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      TintedIconWell(
+                        icon: Icons.sticky_note_2_rounded,
+                        color: tokens.audioAmber,
+                        isCircle: true,
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Import Stiker Tunggal (.webp / Gambar)',
+                              style: textTheme.titleSmall,
+                            ),
+                            Text(
+                              'Otomatis normalisasi ke 512×512 WebP',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tokens.textSecondary,
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -304,13 +356,11 @@ class _HomeScreenState extends State<HomeScreen> {
             maxDuration: const Duration(minutes: 2),
           );
           if (xFile == null || !mounted) return;
-          final result = await Navigator.push<Object?>(
+          final result = await AppPageRoute.push<Object?>(
             context,
-            MaterialPageRoute(
-              builder: (_) => VideoTrimScreen(
-                videoPath: xFile.path,
-                targetPackId: targetPackId,
-              ),
+            VideoTrimScreen(
+              videoPath: xFile.path,
+              targetPackId: targetPackId,
             ),
           );
           await _handleFlowResult(result);
@@ -388,13 +438,11 @@ class _HomeScreenState extends State<HomeScreen> {
     EditorDocument doc, {
     String? targetPackId,
   }) async {
-    final result = await Navigator.push<Object?>(
+    final result = await AppPageRoute.push<Object?>(
       context,
-      MaterialPageRoute(
-        builder: (_) => EditorScreen(
-          initialDocument: doc,
-          targetPackId: targetPackId,
-        ),
+      EditorScreen(
+        initialDocument: doc,
+        targetPackId: targetPackId,
       ),
     );
     await _handleFlowResult(result);
@@ -473,7 +521,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 child: const Icon(
                   Icons.mood_rounded,
-                  color: Color(0xFF04200E),
+                  color: AppPrimitives.emerald950,
                   size: 22,
                 ),
               ),
@@ -507,56 +555,75 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            key: const Key('home_changelog_btn'),
-            tooltip: 'Riwayat Pembaruan',
-            onPressed: () {
-              HapticFeedback.selectionClick();
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ChangelogScreen()),
-              );
-            },
-            icon: const Icon(Icons.history_rounded),
-          ),
-          IconButton(
-            key: const Key('home_wa_link_btn'),
-            tooltip: _waPaired
-                ? 'WhatsApp Tertaut (Kirim Sound Sticker)'
-                : 'Tautkan WhatsApp (Di HP)',
-            onPressed: () async {
-              HapticFeedback.selectionClick();
-              await SoundStickerWaSheet.showPairingOnly(context);
-              await _refreshWaLinkStatus();
-            },
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Icon(
-                  Icons.phonelink_ring_rounded,
-                  color: _waPaired ? tokens.emeraldBright : null,
-                ),
-                if (_waPaired)
-                  Positioned(
-                    right: -2,
-                    top: -2,
+          Center(
+            child: Semantics(
+              button: true,
+              label: _waPaired
+                  ? 'WhatsApp Tertaut (Kirim Sound Sticker)'
+                  : 'Tautkan WhatsApp (Di HP)',
+              child: StudioPressable(
+                onTap: () async {
+                  HapticFeedback.selectionClick();
+                  await SoundStickerWaSheet.showPairingOnly(context);
+                  await _refreshWaLinkStatus();
+                },
+                child: Material(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    key: const Key('home_wa_link_btn'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () async {
+                      HapticFeedback.selectionClick();
+                      await SoundStickerWaSheet.showPairingOnly(context);
+                      await _refreshWaLinkStatus();
+                    },
                     child: Container(
-                      width: 8,
-                      height: 8,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
                       decoration: BoxDecoration(
-                        color: tokens.emeraldBright,
-                        shape: BoxShape.circle,
+                        color: _waPaired
+                            ? tokens.emerald.withValues(alpha: 0.16)
+                            : tokens.surfaceCard,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: _waPaired
+                              ? tokens.borderActive
+                              : tokens.borderSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: _waPaired
+                                  ? tokens.emeraldBright
+                                  : tokens.textMuted,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _waPaired ? 'WA Siap' : 'Tautkan WA',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: _waPaired
+                                  ? tokens.emeraldBright
+                                  : tokens.textSecondary,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
-          IconButton(
-            key: const Key('home_import_btn'),
-            tooltip: 'Import Stiker / Pack',
-            onPressed: _showImportChoiceSheet,
-            icon: const Icon(Icons.file_download_rounded),
           ),
           if (widget.themeController != null)
             ValueListenableBuilder<ThemeMode>(
@@ -574,6 +641,63 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               },
             ),
+          PopupMenuButton<String>(
+            key: const Key('home_more_menu_btn'),
+            tooltip: 'Menu Lainnya',
+            icon: const Icon(Icons.more_vert_rounded),
+            onSelected: (value) {
+              HapticFeedback.selectionClick();
+              if (value == 'import') {
+                _showImportChoiceSheet();
+              } else if (value == 'changelog') {
+                AppPageRoute.push<void>(context, const ChangelogScreen());
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem<String>(
+                key: const Key('home_import_btn'),
+                value: 'import',
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.file_download_rounded,
+                      size: 20,
+                      color: tokens.emeraldBright,
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    const Expanded(
+                      child: Text(
+                        'Import Stiker / Pack',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuItem<String>(
+                key: const Key('home_changelog_btn'),
+                value: 'changelog',
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.history_rounded,
+                      size: 20,
+                      color: tokens.animatedViolet,
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    const Expanded(
+                      child: Text(
+                        'Riwayat & Cek Update',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
           const SizedBox(width: 4),
         ],
       ),
@@ -638,26 +762,37 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : packs.isEmpty
-                      ? _buildEmptyState(tokens, textTheme)
-                      : RefreshIndicator(
-                          onRefresh: _loadData,
-                          child: ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(
-                              AppSpacing.lg,
-                              AppSpacing.sm,
-                              AppSpacing.lg,
-                              108,
+              child: AnimatedSwitcher(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : AppMotion.fast,
+                child: _isLoading
+                    ? const StudioSkeletonList(key: ValueKey('home_loading'))
+                    : packs.isEmpty
+                        ? KeyedSubtree(
+                            key: ValueKey(
+                              'empty|${_activeFilter.name}|${_searchQuery.trim()}',
                             ),
-                            itemCount: packs.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 14),
-                            itemBuilder: (_, idx) =>
-                                _buildPackCard(packs[idx], tokens, textTheme),
+                            child: _buildEmptyState(tokens, textTheme),
+                          )
+                        : RefreshIndicator(
+                            key: const ValueKey('home_list'),
+                            onRefresh: _loadData,
+                            child: ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(
+                                AppSpacing.lg,
+                                AppSpacing.sm,
+                                AppSpacing.lg,
+                                108,
+                              ),
+                              itemCount: packs.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 14),
+                              itemBuilder: (_, idx) =>
+                                  _buildPackCard(packs[idx], tokens, textTheme),
+                            ),
                           ),
-                        ),
+              ),
             ),
           ],
         ),
@@ -675,9 +810,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildQuickCreateStrip(StikerKuTokens tokens, TextTheme textTheme) {
-    final camColor = Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFF38BDF8)
-        : const Color(0xFF0277BD);
+    final camColor = tokens.cameraSky;
 
     final items = [
       (
@@ -717,58 +850,76 @@ class _HomeScreenState extends State<HomeScreen> {
         AppSpacing.lg,
         AppSpacing.xs,
       ),
-      child: Row(
-        children: [
-          for (var i = 0; i < items.length; i++) ...[
-            if (i > 0) const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              child: Semantics(
-                button: true,
-                label: 'Buat stiker dari ${items[i].label}',
-                child: Material(
-                  color: tokens.surfaceCard,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  child: InkWell(
-                    key: items[i].key,
-                    borderRadius: BorderRadius.circular(AppRadius.md),
+      child: StudioSurfaceCard(
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        radius: AppRadius.lg,
+        child: Row(
+          children: [
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  label: 'Buat stiker dari ${items[i].label}',
+                  child: StudioPressable(
                     onTap: () {
                       HapticFeedback.lightImpact();
                       _handleMediaSourceChoice(items[i].choice);
                     },
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 56),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      child: InkWell(
+                        key: items[i].key,
                         borderRadius: BorderRadius.circular(AppRadius.md),
-                        border: Border.all(color: tokens.borderSubtle),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(items[i].icon, color: items[i].color, size: 22),
-                          const SizedBox(height: 4),
-                          Text(
-                            items[i].label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: tokens.textPrimary,
-                              fontWeight: FontWeight.w700,
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          _handleMediaSourceChoice(items[i].choice);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.surfaceCard.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            border: Border.all(
+                              color: items[i].color.withValues(alpha: 0.24),
                             ),
                           ),
-                        ],
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              TintedIconWell(
+                                icon: items[i].icon,
+                                color: items[i].color,
+                                size: 38,
+                                iconSize: 20,
+                                radius: AppRadius.sm,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                items[i].label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: tokens.textPrimary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -786,21 +937,14 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 88,
-              height: 88,
-              decoration: BoxDecoration(
-                color: tokens.surfaceCard,
-                borderRadius: BorderRadius.circular(26),
-                border: Border.all(color: tokens.borderSubtle, width: 1.5),
-              ),
-              child: Icon(
-                (isFiltered || isSearching)
-                    ? Icons.filter_list_off_rounded
-                    : Icons.auto_awesome_mosaic_rounded,
-                size: 40,
-                color: tokens.emerald,
-              ),
+            TintedIconWell(
+              icon: (isFiltered || isSearching)
+                  ? Icons.filter_list_off_rounded
+                  : Icons.auto_awesome_mosaic_rounded,
+              color: tokens.emerald,
+              size: 88,
+              iconSize: 40,
+              radius: 26,
             ),
             const SizedBox(height: AppSpacing.lg),
             Text(
@@ -851,17 +995,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 runSpacing: AppSpacing.sm,
                 alignment: WrapAlignment.center,
                 children: [
-                  _CapabilityBadge(
+                  StatusPill(
                     icon: Icons.image_rounded,
                     label: 'No Audio',
                     color: tokens.emeraldBright,
                   ),
-                  _CapabilityBadge(
+                  StatusPill(
                     icon: Icons.graphic_eq_rounded,
                     label: 'With Audio',
                     color: tokens.audioAmber,
                   ),
-                  _CapabilityBadge(
+                  StatusPill(
                     icon: Icons.animation_rounded,
                     label: 'Bergerak',
                     color: tokens.animatedViolet,
@@ -881,265 +1025,218 @@ class _HomeScreenState extends State<HomeScreen> {
     TextTheme textTheme,
   ) {
     final previewItems = pack.stickers.take(4).toList();
-    final progress = (pack.stickerCount / StickerPack.minWhatsAppStickers)
-        .clamp(0.0, 1.0);
 
-    return Material(
-      color: tokens.surfaceCard,
-      borderRadius: BorderRadius.circular(AppRadius.lg),
-      child: InkWell(
-        onTap: () async {
-          HapticFeedback.selectionClick();
-          final changed = await Navigator.push<bool>(
-            context,
-            MaterialPageRoute(
-              builder: (_) => PackDetailScreen(
-                pack: pack,
-                storage: widget.storage,
-                onAddMoreSticker: (id) =>
-                    _startCreateStickerFlow(targetPackId: id),
-              ),
-            ),
-          );
-          if (changed == true) {
-            await _loadData();
-          }
-        },
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: Container(
-          padding: const EdgeInsets.all(AppSpacing.lg),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: tokens.borderSubtle),
+    return StudioSurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      onTap: () async {
+        HapticFeedback.selectionClick();
+        final changed = await AppPageRoute.push<bool>(
+          context,
+          PackDetailScreen(
+            pack: pack,
+            storage: widget.storage,
+            onAddMoreSticker: (id) =>
+                _startCreateStickerFlow(targetPackId: id),
           ),
-          child: Column(
+        );
+        if (changed == true) {
+          await _loadData();
+        }
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          pack.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Author by ${pack.author} • ${pack.stickerCount}/30 stiker',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.bodySmall?.copyWith(
-                            color: tokens.textSecondary,
-                          ),
-                        ),
-                      ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      pack.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleLarge,
                     ),
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  IconButton(
-                    key: Key('pack_export_${pack.identifier}'),
-                    tooltip: 'Export Pack (.wastickers)',
-                    onPressed: () => ExportOptionsSheet.showForPack(
-                      context,
-                      pack: pack,
-                      storage: widget.storage,
-                    ),
-                    icon: const Icon(Icons.ios_share_rounded),
-                  ),
-                  const SizedBox(width: 2),
-                  ElevatedButton.icon(
-                    onPressed: () => _handleAddPackToWhatsApp(pack),
-                    style: ElevatedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
+                    const SizedBox(height: 2),
+                    Text(
+                      'Author by ${pack.author} • ${pack.stickerCount}/30 stiker',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: tokens.textSecondary,
                       ),
-                      minimumSize: const Size(48, 48),
                     ),
-                    icon: const Icon(Icons.add_to_photos_rounded, size: 18),
-                    label: const Text('Add WA'),
-                  ),
-                ],
+                  ],
+                ),
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _CapabilityBadge(
-                    icon: pack.isAnimated
-                        ? Icons.animation_rounded
-                        : Icons.image_rounded,
-                    label: pack.isAnimated ? 'Bergerak' : 'Statis',
-                    color: pack.isAnimated
-                        ? tokens.animatedViolet
-                        : tokens.emeraldBright,
-                  ),
-                  if (pack.hasAudioStickers)
-                    _CapabilityBadge(
-                      icon: Icons.volume_up_rounded,
-                      label: 'With Audio',
-                      color: tokens.audioAmber,
-                    ),
-                  _CapabilityBadge(
-                    icon: pack.isReadyForWhatsApp
-                        ? Icons.verified_rounded
-                        : Icons.hourglass_bottom_rounded,
-                    label: pack.isReadyForWhatsApp
-                        ? 'Siap ke WA'
-                        : '${pack.stickerCount}/3 Min WA',
-                    color: pack.isReadyForWhatsApp
-                        ? tokens.emeraldBright
-                        : tokens.textSecondary,
-                  ),
-                ],
+              const SizedBox(width: AppSpacing.sm),
+              StatusPill(
+                dense: true,
+                icon: pack.isReadyForWhatsApp
+                    ? Icons.verified_rounded
+                    : Icons.hourglass_bottom_rounded,
+                label: pack.isReadyForWhatsApp
+                    ? 'Siap ke WA'
+                    : '${pack.stickerCount}/3 Min WA',
+                color: pack.isReadyForWhatsApp
+                    ? tokens.emeraldBright
+                    : tokens.textSecondary,
               ),
-              if (!pack.isReadyForWhatsApp) ...[
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 6,
-                    backgroundColor: tokens.surfaceElevated,
-                    valueColor: AlwaysStoppedAnimation<Color>(tokens.emerald),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Tambah ${pack.missingForWhatsApp} stiker lagi untuk ekspor WhatsApp tanpa placeholder',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: tokens.textSecondary,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-              if (previewItems.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.md),
-                SizedBox(
-                  height: 78,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: previewItems.length,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(width: AppSpacing.sm),
-                    itemBuilder: (_, idx) {
-                      final item = previewItems[idx];
-                      final path = item.previewPngPath != null &&
-                              File(item.previewPngPath!).existsSync()
-                          ? item.previewPngPath!
-                          : (_rootDirPath != null
-                              ? '$_rootDirPath/${pack.identifier}/${item.imageFile}'
-                              : null);
-                      final isPlaying = _playingStickerId == item.id;
-                      return Semantics(
-                        button: item.hasAudio,
-                        label: item.hasAudio
-                            ? '${item.name}. Ketuk untuk ${isPlaying ? "hentikan" : "putar"} audio'
-                            : item.name,
-                        child: GestureDetector(
-                          onTap: item.hasAudio
-                              ? () => _togglePlayStickerAudio(item)
-                              : null,
-                          child: Container(
-                            width: 78,
-                            height: 78,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(AppRadius.md),
-                              border: Border.all(color: tokens.borderSubtle),
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(13),
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  CustomPaint(
-                                    painter:
-                                        CheckerboardPainter.forTokens(tokens),
-                                  ),
-                                  if (path != null && File(path).existsSync())
-                                    Padding(
-                                      padding: const EdgeInsets.all(4),
-                                      child: Image.file(
-                                        File(path),
-                                        fit: BoxFit.contain,
-                                      ),
-                                    ),
-                                  if (item.hasAudio)
-                                    Positioned(
-                                      bottom: 4,
-                                      right: 4,
-                                      child: Container(
-                                        padding: const EdgeInsets.all(5),
-                                        decoration: BoxDecoration(
-                                          color: tokens.audioAmber,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Icon(
-                                          isPlaying
-                                              ? Icons.stop_rounded
-                                              : Icons.volume_up_rounded,
-                                          size: 13,
-                                          color: tokens.onAudioAmber,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CapabilityBadge extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  const _CapabilityBadge({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: textTheme.labelSmall?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w700,
-              fontSize: 12,
+          if (previewItems.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.md),
+            SizedBox(
+              height: 82,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: previewItems.length,
+                separatorBuilder: (_, _) =>
+                    const SizedBox(width: AppSpacing.sm),
+                itemBuilder: (_, idx) {
+                  final item = previewItems[idx];
+                  final path = item.previewPngPath != null &&
+                          File(item.previewPngPath!).existsSync()
+                      ? item.previewPngPath!
+                      : (_rootDirPath != null
+                          ? '$_rootDirPath/${pack.identifier}/${item.imageFile}'
+                          : null);
+                  final isPlaying = _playingStickerId == item.id;
+                  return Semantics(
+                    button: item.hasAudio,
+                    label: item.hasAudio
+                        ? '${item.name}. Ketuk untuk ${isPlaying ? "hentikan" : "putar"} audio'
+                        : item.name,
+                    child: GestureDetector(
+                      onTap: item.hasAudio
+                          ? () => _togglePlayStickerAudio(item)
+                          : null,
+                      child: Container(
+                        width: 82,
+                        height: 82,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          border: Border.all(color: tokens.borderSubtle),
+                          boxShadow: [
+                            BoxShadow(
+                              color: tokens.shadowColor,
+                              blurRadius: 8,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(13),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CustomPaint(
+                                painter: CheckerboardPainter.forTokens(tokens),
+                              ),
+                              if (path != null && File(path).existsSync())
+                                Padding(
+                                  padding: const EdgeInsets.all(5),
+                                  child: Image.file(
+                                    File(path),
+                                    fit: BoxFit.contain,
+                                    cacheWidth: 164,
+                                    filterQuality: FilterQuality.medium,
+                                  ),
+                                ),
+                              if (item.hasAudio)
+                                Positioned(
+                                  bottom: 4,
+                                  right: 4,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(5),
+                                    decoration: BoxDecoration(
+                                      color: tokens.audioAmber,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      isPlaying
+                                          ? Icons.stop_rounded
+                                          : Icons.volume_up_rounded,
+                                      size: 13,
+                                      color: tokens.onAudioAmber,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
             ),
+          ],
+          if (!pack.isReadyForWhatsApp) ...[
+            const SizedBox(height: AppSpacing.md),
+            WaReadinessBar(
+              current: pack.stickerCount,
+              requiredCount: StickerPack.minWhatsAppStickers,
+              helperText:
+                  'Tambah ${pack.missingForWhatsApp} stiker lagi untuk ekspor WhatsApp tanpa placeholder',
+            ),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          Divider(height: 1, color: tokens.borderSubtle.withValues(alpha: 0.7)),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    StatusPill(
+                      dense: true,
+                      icon: pack.isAnimated
+                          ? Icons.animation_rounded
+                          : Icons.image_rounded,
+                      label: pack.isAnimated ? 'Bergerak' : 'Statis',
+                      color: pack.isAnimated
+                          ? tokens.animatedViolet
+                          : tokens.emeraldBright,
+                    ),
+                    if (pack.hasAudioStickers)
+                      StatusPill(
+                        dense: true,
+                        icon: Icons.volume_up_rounded,
+                        label: 'With Audio',
+                        color: tokens.audioAmber,
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                key: Key('pack_export_${pack.identifier}'),
+                tooltip: 'Export Pack (.wastickers)',
+                onPressed: () => ExportOptionsSheet.showForPack(
+                  context,
+                  pack: pack,
+                  storage: widget.storage,
+                ),
+                icon: const Icon(Icons.ios_share_rounded),
+              ),
+              const SizedBox(width: 4),
+              ElevatedButton.icon(
+                onPressed: () => _handleAddPackToWhatsApp(pack),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.add_to_photos_rounded, size: 18),
+                label: const Text('Add WA'),
+              ),
+            ],
           ),
         ],
       ),

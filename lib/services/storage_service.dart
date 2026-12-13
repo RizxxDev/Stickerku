@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/sticker_item.dart';
@@ -249,5 +250,52 @@ class StorageService {
   ) async {
     final packDir = await getPackDir(packIdentifier);
     return '${packDir.path}/$imageFile';
+  }
+
+  static const List<String> _staleTempPrefixes = [
+    'vid_thumbs_',
+    'vid_frames_',
+    'gif_frames_',
+    'seg_in_',
+    'wa_sound_',
+    'wa_audio_cache',
+    'preview_',
+    'incoming_imports',
+    'export_',
+    'stikerku_',
+  ];
+
+  /// Removes StikerKu temporary cache files/directories older than [maxAge].
+  static Future<int> cleanupStaleTempCache({
+    Duration maxAge = const Duration(hours: 24),
+    Directory? overrideTempDir,
+  }) async {
+    var deleted = 0;
+    try {
+      final dir = overrideTempDir ?? await getTemporaryDirectory();
+      if (!await dir.exists()) return 0;
+      final cutoff = DateTime.now().subtract(maxAge);
+      await for (final entity in dir.list(followLinks: false)) {
+        final name = entity.uri.pathSegments
+            .where((s) => s.isNotEmpty)
+            .lastOrNull ??
+            entity.path.split(Platform.pathSeparator).last;
+        final matchesPrefix =
+            _staleTempPrefixes.any((prefix) => name.startsWith(prefix));
+        if (!matchesPrefix) continue;
+        try {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete(recursive: true);
+            deleted++;
+          }
+        } catch (_) {
+          // Ignore locked or already-removed temp entries
+        }
+      }
+    } catch (_) {
+      return deleted;
+    }
+    return deleted;
   }
 }

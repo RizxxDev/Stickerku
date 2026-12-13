@@ -2,9 +2,12 @@ package com.stikerku.stikerku
 
 import android.app.Activity
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -551,9 +554,41 @@ class MainActivity : FlutterActivity() {
                         shareFileToWhatsApp(filePath, mimeType, caption, result)
                     }
 
+                    "isInternetAvailable" -> {
+                        result.success(isInternetAvailable())
+                    }
+
+                    "openExternalUrl" -> {
+                        val url = call.argument<String>("url")
+                        result.success(openExternalUrl(url))
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun isInternetAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun openExternalUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        if (!(url.startsWith("https://") || url.startsWith("http://"))) return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isPackageInstalled(packageName: String): Boolean {

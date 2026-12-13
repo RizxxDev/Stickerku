@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
+import 'stiker_ui.dart';
 
 enum MediaSourceChoice {
   galleryPhoto,
@@ -30,7 +31,6 @@ class MediaSourceSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppTheme.tokens(context);
-    final textTheme = Theme.of(context).textTheme;
 
     return Container(
       decoration: BoxDecoration(
@@ -55,30 +55,13 @@ class MediaSourceSheet extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: tokens.borderSubtle,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Text(
-                'Pilih Media untuk Stiker',
-                style: textTheme.headlineSmall,
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                targetPackName != null
+              SheetScaffoldHeader(
+                title: 'Pilih Media untuk Stiker',
+                subtitle: targetPackName != null
                     ? 'Stiker baru akan ditambahkan ke pack "$targetPackName".'
                     : 'Bisa dijadikan stiker No Audio, With Audio, maupun Stiker Bergerak di editor.',
-                style: textTheme.bodySmall?.copyWith(
-                  fontSize: 13,
-                  color: tokens.textSecondary,
-                ),
+                icon: Icons.add_photo_alternate_rounded,
+                accentColor: tokens.emerald,
               ),
               const SizedBox(height: AppSpacing.xl),
               _SourceOptionTile(
@@ -97,9 +80,7 @@ class MediaSourceSheet extends StatelessWidget {
               _SourceOptionTile(
                 key: const Key('source_camera_photo'),
                 icon: Icons.camera_alt_rounded,
-                accent: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF38BDF8)
-                    : const Color(0xFF0277BD),
+                accent: tokens.cameraSky,
                 title: 'Ambil Foto Kamera',
                 subtitle: 'Jepret ekspresi langsung lalu ubah jadi stiker WA',
                 onTap: () {
@@ -180,14 +161,12 @@ class _SourceOptionTile extends StatelessWidget {
               child: Row(
                 children: [
                   ExcludeSemantics(
-                    child: Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(AppRadius.md),
-                      ),
-                      child: Icon(icon, color: accent, size: 24),
+                    child: TintedIconWell(
+                      icon: icon,
+                      color: accent,
+                      size: 48,
+                      iconSize: 24,
+                      radius: AppRadius.md,
                     ),
                   ),
                   const SizedBox(width: 14),

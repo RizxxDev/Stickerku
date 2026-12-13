@@ -10,6 +10,7 @@ import '../services/native_bridge_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/capcut_video_timeline.dart';
+import '../widgets/stiker_ui.dart';
 import 'editor_screen.dart';
 
 class VideoTrimScreen extends StatefulWidget {
@@ -238,13 +239,11 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
       );
 
       if (!mounted) return;
-      final result = await Navigator.push<Object?>(
+      final result = await AppPageRoute.push<Object?>(
         context,
-        MaterialPageRoute(
-          builder: (_) => EditorScreen(
-            initialDocument: doc,
-            targetPackId: widget.targetPackId,
-          ),
+        EditorScreen(
+          initialDocument: doc,
+          targetPackId: widget.targetPackId,
         ),
       );
       if (mounted) {
@@ -274,115 +273,147 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.lg),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.sm,
+            AppSpacing.lg,
+            AppSpacing.lg,
+          ),
           child: Column(
             children: [
-              Expanded(
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight:
+                      (MediaQuery.sizeOf(context).height * 0.35).clamp(180.0, 320.0),
+                ),
                 child: Center(
                   child: _initialized
                       ? AspectRatio(
                           aspectRatio: 1,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(AppRadius.xl),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Container(
-                                  color: tokens.studioCanvasBg,
-                                  child: FittedBox(
-                                    fit: _fitMode == 'contain'
-                                        ? BoxFit.contain
-                                        : BoxFit.cover,
-                                    child: SizedBox(
-                                      width: _controller.value.size.width,
-                                      height: _controller.value.size.height,
-                                      child: VideoPlayer(_controller),
-                                    ),
-                                  ),
-                                ),
-                                Center(
-                                  child: Semantics(
-                                    button: true,
-                                    label: _isPlaying
-                                        ? 'Jeda preview video'
-                                        : 'Putar preview video',
-                                    child: Material(
-                                      color: Colors.black.withValues(
-                                        alpha: _isPlaying ? 0.35 : 0.65,
-                                      ),
-                                      shape: const CircleBorder(),
-                                      child: InkWell(
-                                        key: const Key(
-                                          'video_trim_play_pause_btn',
-                                        ),
-                                        customBorder: const CircleBorder(),
-                                        onTap: _togglePlayPause,
-                                        child: SizedBox(
-                                          width: 56,
-                                          height: 56,
-                                          child: Icon(
-                                            _isPlaying
-                                                ? Icons.pause_rounded
-                                                : Icons.play_arrow_rounded,
-                                            color: Colors.white,
-                                            size: 32,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  bottom: 10,
-                                  left: 10,
-                                  right: 10,
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.72),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Text(
-                                          '${_formatTimestamp(_range.start)} – ${_formatTimestamp(_range.end)}',
-                                          style: textTheme.labelSmall?.copyWith(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.72),
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                        ),
-                                        child: Text(
-                                          '~$estFrames frame • $estFps FPS • ${clipLen.toStringAsFixed(1)}s',
-                                          style: textTheme.labelSmall?.copyWith(
-                                            color:
-                                                StikerKuTokens.dark.emeraldBright,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(AppRadius.xl),
+                              border: Border.all(color: tokens.borderHighlight),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: tokens.shadowColor,
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 8),
                                 ),
                               ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.xl - 1),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Container(
+                                    color: tokens.studioCanvasBg,
+                                    child: FittedBox(
+                                      fit: _fitMode == 'contain'
+                                          ? BoxFit.contain
+                                          : BoxFit.cover,
+                                      child: SizedBox(
+                                        width: _controller.value.size.width,
+                                        height: _controller.value.size.height,
+                                        child: VideoPlayer(_controller),
+                                      ),
+                                    ),
+                                  ),
+                                  Center(
+                                    child: Semantics(
+                                      button: true,
+                                      label: _isPlaying
+                                          ? 'Jeda preview video'
+                                          : 'Putar preview video',
+                                      child: Material(
+                                        color: Colors.black.withValues(
+                                          alpha: _isPlaying ? 0.38 : 0.68,
+                                        ),
+                                        shape: const CircleBorder(),
+                                        child: InkWell(
+                                          key: const Key(
+                                            'video_trim_play_pause_btn',
+                                          ),
+                                          customBorder: const CircleBorder(),
+                                          onTap: _togglePlayPause,
+                                          child: SizedBox(
+                                            width: 56,
+                                            height: 56,
+                                            child: Icon(
+                                              _isPlaying
+                                                  ? Icons.pause_rounded
+                                                  : Icons.play_arrow_rounded,
+                                              color: Colors.white,
+                                              size: 32,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    bottom: 10,
+                                    left: 10,
+                                    right: 10,
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.72),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.14),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '${_formatTimestamp(_range.start)} – ${_formatTimestamp(_range.end)}',
+                                            style:
+                                                textTheme.labelSmall?.copyWith(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppPrimitives.slate950
+                                                .withValues(alpha: 0.78),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: AppPrimitives.emerald400
+                                                  .withValues(alpha: 0.40),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '~$estFrames frame • $estFps FPS • ${clipLen.toStringAsFixed(1)}s',
+                                            style:
+                                                textTheme.labelSmall?.copyWith(
+                                              color: AppPrimitives.emerald400,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         )
@@ -390,181 +421,160 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
-              Container(
-                padding: const EdgeInsets.all(AppSpacing.md),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceCard,
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
-                  border: Border.all(color: tokens.borderSubtle),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              Expanded(
+                child: SingleChildScrollView(
+                  child: StudioSurfaceCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Text(
-                            'Rentang Klip (Maks 10 dtk)',
-                            style: textTheme.titleSmall,
+                        StudioSectionHeader(
+                          title: 'Rentang Klip (Maks 10 dtk)',
+                          trailing: StatusPill(
+                            dense: true,
+                            label: '${clipLen.toStringAsFixed(1)} detik',
+                            color: tokens.animatedViolet,
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
+                        const SizedBox(height: AppSpacing.sm),
+                        CapCutVideoTimeline(
+                          totalSeconds: _totalSeconds,
+                          startSeconds: _range.start,
+                          endSeconds: _range.end,
+                          currentPositionSeconds: _currentPositionSeconds,
+                          minClipSeconds: 0.4,
+                          maxClipSeconds: _maxClipSeconds,
+                          thumbnailPaths: _thumbnailPaths,
+                          onRangeChanged: (vals) {
+                            setState(() {
+                              _range = vals;
+                              _currentPositionSeconds = vals.start;
+                            });
+                          },
+                          onScrub: (sec) {
+                            _seekStrictTo(sec, resumeIfPlaying: _isPlaying);
+                          },
+                          onDragEnd: () {
+                            _seekStrictTo(
+                              _range.start,
+                              resumeIfPlaying: _isPlaying,
+                            );
+                          },
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Row(
+                          children: [
+                            Text(
+                              'Rasio:',
+                              style: textTheme.labelMedium?.copyWith(
+                                color: tokens.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            ChoiceChip(
+                              key: const Key('video_trim_fit_crop'),
+                              label: const Text('Penuh 1:1'),
+                              selected: _fitMode == 'crop',
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _fitMode = 'crop');
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                            ChoiceChip(
+                              key: const Key('video_trim_fit_contain'),
+                              label: const Text('Fit Utuh'),
+                              selected: _fitMode == 'contain',
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _fitMode = 'contain');
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              Text(
+                                'FPS:',
+                                style: textTheme.labelMedium?.copyWith(
+                                  color: tokens.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              for (final fpsOpt in _fpsOptions) ...[
+                                ChoiceChip(
+                                  key: Key('video_trim_fps_$fpsOpt'),
+                                  label: Text(
+                                    fpsOpt == 0 ? 'Auto' : '$fpsOpt FPS',
+                                  ),
+                                  selected: _selectedFps == fpsOpt,
+                                  onSelected: (_) {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _selectedFps = fpsOpt);
+                                  },
+                                ),
+                                if (fpsOpt != _fpsOptions.last)
+                                  const SizedBox(width: 6),
+                              ],
+                            ],
                           ),
-                          decoration: BoxDecoration(
-                            color: tokens.animatedViolet.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(AppRadius.sm),
-                          ),
-                          child: Text(
-                            '${clipLen.toStringAsFixed(1)} detik',
-                            style: textTheme.labelSmall?.copyWith(
-                              color: tokens.animatedViolet,
-                              fontWeight: FontWeight.w800,
+                        ),
+                        if (_selectedFps >= 15 && clipLen > 5.0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Tips: Aktifkan Mode HD di bawah agar 15–20 FPS tetap tajam di klip panjang.',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: tokens.audioAmber,
+                                fontSize: 11.5,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    CapCutVideoTimeline(
-                      totalSeconds: _totalSeconds,
-                      startSeconds: _range.start,
-                      endSeconds: _range.end,
-                      currentPositionSeconds: _currentPositionSeconds,
-                      minClipSeconds: 0.4,
-                      maxClipSeconds: _maxClipSeconds,
-                      thumbnailPaths: _thumbnailPaths,
-                      onRangeChanged: (vals) {
-                        setState(() {
-                          _range = vals;
-                          _currentPositionSeconds = vals.start;
-                        });
-                      },
-                      onScrub: (sec) {
-                        _seekStrictTo(sec, resumeIfPlaying: _isPlaying);
-                      },
-                      onDragEnd: () {
-                        _seekStrictTo(
-                          _range.start,
-                          resumeIfPlaying: _isPlaying,
-                        );
-                      },
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Row(
-                      children: [
-                        Text(
-                          'Rasio:',
-                          style: textTheme.labelMedium?.copyWith(
-                            color: tokens.textSecondary,
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          value: _includeVideoAudio,
+                          onChanged: (v) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _includeVideoAudio = v);
+                          },
+                          title: Text(
+                            'Sertakan Audio Video (With Audio)',
+                            style: textTheme.titleSmall,
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        ChoiceChip(
-                          key: const Key('video_trim_fit_crop'),
-                          label: const Text('Penuh 1:1'),
-                          selected: _fitMode == 'crop',
-                          onSelected: (_) {
-                            HapticFeedback.selectionClick();
-                            setState(() => _fitMode = 'crop');
-                          },
-                        ),
-                        const SizedBox(width: 8),
-                        ChoiceChip(
-                          key: const Key('video_trim_fit_contain'),
-                          label: const Text('Fit Utuh'),
-                          selected: _fitMode == 'contain',
-                          onSelected: (_) {
-                            HapticFeedback.selectionClick();
-                            setState(() => _fitMode = 'contain');
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Text(
-                            'FPS:',
-                            style: textTheme.labelMedium?.copyWith(
+                          subtitle: Text(
+                            'Ekstrak suara video untuk Sound Sticker WA ber-ikon speaker',
+                            style: textTheme.bodySmall?.copyWith(
                               color: tokens.textSecondary,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          for (final fpsOpt in _fpsOptions) ...[
-                            ChoiceChip(
-                              key: Key('video_trim_fps_$fpsOpt'),
-                              label: Text(
-                                fpsOpt == 0 ? 'Auto' : '$fpsOpt FPS',
-                              ),
-                              selected: _selectedFps == fpsOpt,
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _selectedFps = fpsOpt);
-                              },
+                        ),
+                        if (_includeVideoAudio)
+                          SwitchListTile(
+                            key: const Key('video_trim_hd_toggle'),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            value: _highQualitySoundSticker,
+                            onChanged: (v) {
+                              HapticFeedback.selectionClick();
+                              setState(() => _highQualitySoundSticker = v);
+                            },
+                            title: Text(
+                              'Mode HD Sound Sticker (≤ 950 KB)',
+                              style: textTheme.titleSmall,
                             ),
-                            if (fpsOpt != _fpsOptions.last)
-                              const SizedBox(width: 6),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (_selectedFps >= 15 && clipLen > 5.0)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          'Tips: Aktifkan Mode HD di bawah agar 15–20 FPS tetap tajam di klip panjang.',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: tokens.audioAmber,
-                            fontSize: 11.5,
+                            subtitle: Text(
+                              'Lebih tajam untuk Kirim Langsung 🔊; Pack WA standar tetap ≤ 495 KB',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: tokens.textSecondary,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      value: _includeVideoAudio,
-                      onChanged: (v) {
-                        HapticFeedback.selectionClick();
-                        setState(() => _includeVideoAudio = v);
-                      },
-                      title: Text(
-                        'Sertakan Audio Video (With Audio)',
-                        style: textTheme.titleSmall,
-                      ),
-                      subtitle: Text(
-                        'Ekstrak suara video untuk Sound Sticker WA ber-ikon speaker',
-                        style: textTheme.bodySmall?.copyWith(
-                          color: tokens.textSecondary,
-                        ),
-                      ),
+                      ],
                     ),
-                    if (_includeVideoAudio)
-                      SwitchListTile(
-                        key: const Key('video_trim_hd_toggle'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        value: _highQualitySoundSticker,
-                        onChanged: (v) {
-                          HapticFeedback.selectionClick();
-                          setState(() => _highQualitySoundSticker = v);
-                        },
-                        title: Text(
-                          'Mode HD Sound Sticker (≤ 950 KB)',
-                          style: textTheme.titleSmall,
-                        ),
-                        subtitle: Text(
-                          'Lebih tajam untuk Kirim Langsung 🔊; Pack WA standar tetap ≤ 495 KB',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: tokens.textSecondary,
-                          ),
-                        ),
-                      ),
-                  ],
+                  ),
                 ),
               ),
               const SizedBox(height: AppSpacing.md),

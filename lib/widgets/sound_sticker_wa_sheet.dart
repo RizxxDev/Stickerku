@@ -9,6 +9,8 @@ import '../models/sticker_pack.dart';
 import '../services/native_bridge_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
+import 'app_alerts.dart';
+import 'stiker_ui.dart';
 
 /// Bottom sheet offering all-in-one direct WhatsApp Sound Sticker delivery via
 /// embedded native `wa_bridge.aar` (`audioStickerMessage` protobuf field 134),
@@ -229,6 +231,14 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
       );
       return;
     }
+    if (!await NativeBridgeService.isInternetAvailable()) {
+      if (!mounted) return;
+      await showNoInternetAlert(
+        context,
+        featureName: 'Tautkan WhatsApp',
+      );
+      return;
+    }
     setState(() {
       _isRequestingPair = true;
       _bridgeError = null;
@@ -294,6 +304,16 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
     if (!item.hasAudio) {
       setState(
         () => _bridgeError = 'Stiker ini belum memiliki track audio.',
+      );
+      return;
+    }
+    if (!await NativeBridgeService.isInternetAvailable()) {
+      if (!mounted) return;
+      await showNoInternetAlert(
+        context,
+        featureName: 'Kirim Sound Sticker Langsung',
+        offlineHint:
+            'Anda tetap dapat memakai tab "Jalur Galeri (Offline)" tanpa koneksi internet.',
       );
       return;
     }
@@ -502,46 +522,15 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: tokens.borderSubtle,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: tokens.audioAmber.withValues(alpha: 0.18),
-                  child: Icon(Icons.volume_up_rounded, color: tokens.audioAmber),
-                ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _isPairingOnly
-                            ? 'Tautkan WhatsApp (Di HP)'
-                            : 'Kirim Sound Sticker Asli WA',
-                        style: textTheme.titleMedium,
-                      ),
-                      Text(
-                        _isPairingOnly
-                            ? 'Hubungkan sekali pakai Kode 8-Digit agar bisa kirim Sound Sticker 🔊 langsung tanpa PC'
-                            : 'Memunculkan ikon speaker asli pada "${widget.item!.name}" langsung dari HP',
-                        style: textTheme.bodySmall?.copyWith(
-                          color: tokens.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+            SheetScaffoldHeader(
+              title: _isPairingOnly
+                  ? 'Tautkan WhatsApp (Di HP)'
+                  : 'Kirim Sound Sticker Asli WA',
+              subtitle: _isPairingOnly
+                  ? 'Hubungkan sekali pakai Kode 8-Digit agar bisa kirim Sound Sticker 🔊 langsung tanpa PC'
+                  : 'Memunculkan ikon speaker asli pada "${widget.item!.name}" langsung dari HP',
+              icon: Icons.volume_up_rounded,
+              accentColor: tokens.audioAmber,
             ),
             if (!_isPairingOnly) ...[
               const SizedBox(height: AppSpacing.md),

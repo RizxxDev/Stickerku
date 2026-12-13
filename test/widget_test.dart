@@ -21,6 +21,7 @@ import 'package:stikerku/screens/finalize_sticker_screen.dart';
 import 'package:stikerku/screens/home_screen.dart';
 import 'package:stikerku/screens/opening_splash_screen.dart';
 import 'package:stikerku/screens/video_trim_screen.dart';
+import 'package:stikerku/services/app_update_service.dart';
 import 'package:stikerku/services/native_bridge_service.dart';
 import 'package:stikerku/services/segmentation_service.dart';
 import 'package:stikerku/services/sticker_archive_service.dart';
@@ -32,6 +33,7 @@ import 'package:stikerku/widgets/audio_trim_sheet.dart';
 import 'package:stikerku/widgets/capcut_video_timeline.dart';
 import 'package:stikerku/widgets/import_preview_sheet.dart';
 import 'package:stikerku/widgets/sound_sticker_wa_sheet.dart';
+import 'package:stikerku/widgets/stiker_ui.dart';
 
 Uint8List _createTestWebpBytes({
   bool animated = false,
@@ -278,6 +280,7 @@ void main() {
             nextScreenBuilder: (_) => HomeScreen(
               storage: StorageService(overrideRootDir: tempDir),
               themeController: themeCtrl,
+              enableStartupUpdateCheck: false,
             ),
           ),
         ),
@@ -291,15 +294,21 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.byKey(const Key('home_changelog_btn')), findsOneWidget);
       expect(find.byKey(const Key('home_theme_toggle_btn')), findsOneWidget);
       expect(find.byKey(const Key('home_wa_link_btn')), findsOneWidget);
-      expect(find.byKey(const Key('home_import_btn')), findsOneWidget);
+      expect(find.byKey(const Key('home_more_menu_btn')), findsOneWidget);
       expect(find.byKey(const Key('home_quick_create_photo')), findsOneWidget);
       expect(find.byKey(const Key('home_filter_all')), findsOneWidget);
       expect(find.byKey(const Key('home_filter_noAudio')), findsOneWidget);
       expect(find.byKey(const Key('home_filter_withAudio')), findsOneWidget);
       expect(find.byKey(const Key('home_filter_animated')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('home_more_menu_btn')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('home_import_btn')), findsOneWidget);
+      expect(find.byKey(const Key('home_changelog_btn')), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pump(const Duration(milliseconds: 300));
 
       final fab = find.byKey(const Key('home_add_sticker_fab'));
       expect(fab, findsOneWidget);
@@ -345,13 +354,17 @@ void main() {
         MaterialApp(
           theme: AppTheme.lightTheme(),
           darkTheme: AppTheme.darkTheme(),
-          home: HomeScreen(storage: storage, themeController: themeCtrl),
+          home: HomeScreen(
+            storage: storage,
+            themeController: themeCtrl,
+            enableStartupUpdateCheck: false,
+          ),
         ),
       );
       for (var i = 0; i < 20; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
         await tester.pump();
-        if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+        if (find.byKey(const ValueKey('home_loading')).evaluate().isEmpty) break;
       }
 
       expect(find.text('Meme Kantor'), findsOneWidget);
@@ -448,7 +461,7 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 120)));
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.text('Nama Stiker & Author By'), findsOneWidget);
+      expect(find.text('Simpan & Publikasikan'), findsOneWidget);
       expect(find.byKey(const Key('finalize_step_indicator')), findsOneWidget);
       expect(find.byKey(const Key('input_sticker_name')), findsOneWidget);
       expect(find.byKey(const Key('input_author_by')), findsOneWidget);
@@ -950,6 +963,269 @@ void main() {
       expect(rendered.pngPaths.length, 4);
       expect(rendered.frameDurationMs, 50);
       expect(rendered.pngPaths.first.endsWith('.jpg'), isTrue);
+    });
+
+    testWidgets('StikerUI primitives render cleanly in Dark and Light themes', (tester) async {
+      for (final mode in [ThemeMode.dark, ThemeMode.light]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme(),
+            darkTheme: AppTheme.darkTheme(),
+            themeMode: mode,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    const SheetScaffoldHeader(
+                      title: 'Judul Sheet',
+                      subtitle: 'Subjudul informatif',
+                      icon: Icons.auto_awesome_rounded,
+                    ),
+                    const SizedBox(height: 12),
+                    StudioSurfaceCard(
+                      accentColor: AppPrimitives.emerald500,
+                      child: Column(
+                        children: const [
+                          StudioSectionHeader(title: 'Kesiapan Pack'),
+                          SizedBox(height: 8),
+                          StatusPill(
+                            label: 'Siap ke WA',
+                            icon: Icons.verified_rounded,
+                            color: AppPrimitives.emerald500,
+                          ),
+                          SizedBox(height: 10),
+                          WaReadinessBar(
+                            current: 2,
+                            requiredCount: 3,
+                            helperText: 'Tambah 1 stiker lagi',
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        StudioDockTile(
+                          icon: Icons.auto_fix_high_rounded,
+                          label: 'Hapus BG',
+                          selected: true,
+                          indicatorColor: AppPrimitives.emerald400,
+                          onTap: () {},
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const SizedBox(
+                      height: 160,
+                      child: Stack(
+                        children: [
+                          StudioProcessingOverlay(
+                            label: 'Menghapus background...',
+                            subtitle: 'Isolate',
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(
+                      height: 220,
+                      child: StudioSkeletonList(itemCount: 1),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Judul Sheet'), findsOneWidget);
+        expect(find.text('KESIAPAN PACK'), findsOneWidget);
+        expect(find.text('Siap ke WA'), findsOneWidget);
+        expect(find.text('2/3'), findsOneWidget);
+        expect(find.text('Hapus BG'), findsOneWidget);
+        expect(find.text('Menghapus background...'), findsOneWidget);
+
+        expect(StikerKuTokens.dark.surfaceInteractive, AppPrimitives.slate750);
+        expect(StikerKuTokens.light.borderActive, AppPrimitives.emerald700);
+      }
+    });
+
+    test('AppUpdateService compares semantic versions, prefers APK asset, and respects dismissed versions', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(AppUpdateService.isNewerVersion('1.2.0', 'v1.3.0'), isTrue);
+      expect(AppUpdateService.isNewerVersion('1.2.0', '1.2.1'), isTrue);
+      expect(AppUpdateService.isNewerVersion('1.2.0', 'v1.10.0'), isTrue);
+      expect(AppUpdateService.isNewerVersion('1.2.0', 'v1.2.0+5'), isFalse);
+      expect(AppUpdateService.isNewerVersion('1.2.0', 'v1.1.9'), isFalse);
+
+      final mockRelease = {
+        'tag_name': 'v1.3.0',
+        'name': 'StikerKu v1.3.0',
+        'body': 'Perbaikan Auto Cutout AI & optimasi APK.',
+        'html_url': 'https://github.com/RizxxDev/Stickerku/releases/tag/v1.3.0',
+        'assets': [
+          {
+            'name': 'stikerku-v1.3.0.apk',
+            'browser_download_url':
+                'https://github.com/RizxxDev/Stickerku/releases/download/v1.3.0/stikerku-v1.3.0.apk',
+          },
+        ],
+      };
+
+      final info = await AppUpdateService.checkForUpdate(
+        currentVersion: '1.2.0',
+        fetchLatestReleaseOverride: () async => mockRelease,
+      );
+      expect(info, isNotNull);
+      expect(info!.latestVersion, '1.3.0');
+      expect(info.isDirectApk, isTrue);
+      expect(info.downloadUrl, endsWith('.apk'));
+
+      await AppUpdateService.dismissVersion('1.3.0');
+      expect(
+        await AppUpdateService.checkForUpdate(
+          currentVersion: '1.2.0',
+          respectDismissed: true,
+          fetchLatestReleaseOverride: () async => mockRelease,
+        ),
+        isNull,
+      );
+      expect(
+        await AppUpdateService.checkForUpdate(
+          currentVersion: '1.2.0',
+          respectDismissed: false,
+          fetchLatestReleaseOverride: () async => mockRelease,
+        ),
+        isNotNull,
+      );
+    });
+
+    testWidgets('Offline guard alerts appear on Changelog update check and SoundStickerWaSheet when offline', (tester) async {
+      NativeBridgeService.connectivityCheckerOverride = () async => false;
+      addTearDown(() {
+        NativeBridgeService.connectivityCheckerOverride = null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme(),
+          home: const ChangelogScreen(),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('changelog_check_update_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('no_internet_alert_dialog')), findsOneWidget);
+      expect(find.text('Tidak Ada Koneksi Internet'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('no_internet_alert_ok_btn')));
+      await tester.pumpAndSettle();
+
+      // Switch to online with a newer version available -> shows Update dialog
+      NativeBridgeService.connectivityCheckerOverride = () async => true;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme(),
+          home: ChangelogScreen(
+            onCheckUpdateOverride: () async => const AppUpdateInfo(
+              currentVersion: '1.2.0',
+              latestVersion: '1.3.0',
+              releaseTitle: 'Rilis Baru v1.3.0',
+              releaseNotes: 'Catatan rilis baru.',
+              downloadUrl: 'https://github.com/RizxxDev/Stickerku/releases/latest',
+              isDirectApk: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('changelog_check_update_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('app_update_alert_dialog')), findsOneWidget);
+      expect(find.text('v1.2.0 → v1.3.0'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('app_update_later_btn')));
+      await tester.pumpAndSettle();
+
+      // Verify offline guard on SoundStickerWaSheet pairing & send
+      await tester.pumpWidget(const SizedBox.shrink());
+      NativeBridgeService.connectivityCheckerOverride = () async => false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme(),
+          home: const Scaffold(
+            body: SoundStickerWaSheet(
+              skipAutoPrepare: true,
+              item: StickerItem(
+                id: 's_off',
+                name: 'Tes Offline',
+                imageFile: 's_off.webp',
+                type: StickerType.withAudio,
+                audioPath: '/tmp/a.ogg',
+                createdAtMs: 1000,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.enterText(
+        find.byKey(const Key('wa_pair_phone_input')),
+        '628123456789',
+      );
+      await tester.ensureVisible(find.byKey(const Key('wa_request_pair_btn')));
+      await tester.tap(find.byKey(const Key('wa_request_pair_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('no_internet_alert_dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('no_internet_alert_ok_btn')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('companion_send_sound_sticker_btn')),
+      );
+      await tester.tap(find.byKey(const Key('companion_send_sound_sticker_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('no_internet_alert_dialog')), findsOneWidget);
+      expect(
+        find.textContaining('Anda tetap dapat memakai tab "Jalur Galeri (Offline)"'),
+        findsOneWidget,
+      );
+    });
+
+    test('SegmentationService.smartBorderCutout removes border background while keeping center object, and cleanupStaleTempCache prunes old cache only', () async {
+      // Build 64x64 test image with uniform white background & red centered square subject
+      final image = img.Image(width: 64, height: 64, numChannels: 4);
+      img.fill(image, color: img.ColorRgba8(245, 245, 245, 255));
+      for (var y = 18; y < 46; y++) {
+        for (var x = 18; x < 46; x++) {
+          image.setPixelRgba(x, y, 220, 40, 40, 255);
+        }
+      }
+      final outBytes = await SegmentationService.smartBorderCutout(
+        Uint8List.fromList(img.encodePng(image)),
+      );
+      expect(outBytes, isNotNull);
+      final cutout = img.decodeImage(outBytes!)!;
+      expect(cutout.getPixel(2, 2).a, 0);
+      expect(cutout.getPixel(32, 32).a, greaterThan(220));
+
+      final tempDir = Directory.systemTemp.createTempSync('stikerku_cleanup_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final staleFile = File('${tempDir.path}/seg_in_old.png')
+        ..writeAsBytesSync(const [1, 2, 3])
+        ..setLastModifiedSync(
+          DateTime.now().subtract(const Duration(hours: 30)),
+        );
+      final freshDir = Directory('${tempDir.path}/vid_frames_new')..createSync();
+      final deleted = await StorageService.cleanupStaleTempCache(
+        maxAge: const Duration(hours: 24),
+        overrideTempDir: tempDir,
+      );
+      expect(deleted, 1);
+      expect(staleFile.existsSync(), isFalse);
+      expect(freshDir.existsSync(), isTrue);
     });
   });
 }

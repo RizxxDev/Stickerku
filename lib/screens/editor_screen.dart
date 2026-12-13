@@ -15,6 +15,7 @@ import '../theme/app_theme.dart';
 import '../widgets/audio_trim_sheet.dart';
 import '../widgets/editor_tool_panels.dart';
 import '../widgets/sticker_canvas_view.dart';
+import '../widgets/stiker_ui.dart';
 import 'finalize_sticker_screen.dart';
 
 class EditorScreen extends StatefulWidget {
@@ -40,7 +41,7 @@ class _EditorScreenState extends State<EditorScreen>
 
   EditorTool _activeTool = EditorTool.crop;
   CutoutSubMode _cutoutSubMode = CutoutSubMode.manualErase;
-  Color _brushColor = const Color(0xFF25D366);
+  Color _brushColor = AppPrimitives.emerald500;
   double _brushSize = 14.0;
   double _eraserSize = 26.0;
   String? _selectedLayerId;
@@ -224,25 +225,26 @@ class _EditorScreenState extends State<EditorScreen>
     HapticFeedback.lightImpact();
     setState(() => _isSegmenting = true);
     try {
-      final rawBytes = _doc.cutoutPngBytes ??
-          await File(_doc.sourceFramePaths.first).readAsBytes();
-      final result = await SegmentationService.autoCutoutPortrait(rawBytes);
+      // Always segment from the original source photo so re-runs are never degraded.
+      final rawBytes = await File(_doc.sourceFramePaths.first).readAsBytes();
+      final result = await SegmentationService.autoCutoutSmart(rawBytes);
       if (!mounted) return;
       if (result == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Subjek potret tidak terdeteksi otomatis. Coba fitur Magic Wand atau Hapus Manual!',
+              'Background terlalu kompleks untuk otomatis. Coba Magic Wand atau Hapus Manual!',
             ),
           ),
         );
       } else {
         HapticFeedback.mediumImpact();
-        _commitDoc(_doc.copyWith(cutoutPngBytes: result));
+        _commitDoc(_doc.copyWith(cutoutPngBytes: result.pngBytes));
+        final msg = result.method == AutoCutoutMethod.portraitAi
+            ? 'Background berhasil dihapus dengan Auto Cutout AI!'
+            : 'Background objek dihapus otomatis! Rapikan dengan Magic Wand jika perlu.';
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Background berhasil dihapus dengan Auto Cutout AI!'),
-          ),
+          SnackBar(content: Text(msg)),
         );
       }
     } catch (e) {
@@ -266,7 +268,7 @@ class _EditorScreenState extends State<EditorScreen>
         (canvasPos.dx / StickerRenderer.canvasSize).clamp(0.0, 1.0),
         (canvasPos.dy / StickerRenderer.canvasSize).clamp(0.0, 1.0),
       );
-      final updatedBytes = SegmentationService.magicWandCutout(
+      final updatedBytes = await SegmentationService.magicWandCutoutAsync(
         sourceImageBytes: sourceBytes,
         normalizedTap: norm,
       );
@@ -476,13 +478,11 @@ class _EditorScreenState extends State<EditorScreen>
     if (!mounted) return;
     HapticFeedback.lightImpact();
 
-    final result = await Navigator.push<Object?>(
+    final result = await AppPageRoute.push<Object?>(
       context,
-      MaterialPageRoute(
-        builder: (_) => FinalizeStickerScreen(
-          document: _doc,
-          targetPackId: widget.targetPackId,
-        ),
+      FinalizeStickerScreen(
+        document: _doc,
+        targetPackId: widget.targetPackId,
       ),
     );
     if (EditorFlowResult.didSave(result) && mounted) {
@@ -542,7 +542,6 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   Widget build(BuildContext context) {
     final tokens = AppTheme.tokens(context);
-    final textTheme = Theme.of(context).textTheme;
 
     final activeBaseImg = _doc.isMultiFrameSource
         ? (_sourceUiFrames.isNotEmpty ? _sourceUiFrames[_activeFrameIndex] : null)
@@ -572,38 +571,40 @@ class _EditorScreenState extends State<EditorScreen>
           titleSpacing: 0,
           title: Row(
             children: [
-              IconButton(
-                key: const Key('editor_undo_btn'),
-                onPressed: _undoStack.isEmpty ? null : _undo,
-                icon: const Icon(Icons.undo_rounded),
-                tooltip: 'Undo',
-              ),
-              IconButton(
-                key: const Key('editor_redo_btn'),
-                onPressed: _redoStack.isEmpty ? null : _redo,
-                icon: const Icon(Icons.redo_rounded),
-                tooltip: 'Redo',
+              Container(
+                decoration: BoxDecoration(
+                  color: tokens.surfaceGlass,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: tokens.borderSubtle),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      key: const Key('editor_undo_btn'),
+                      onPressed: _undoStack.isEmpty ? null : _undo,
+                      icon: const Icon(Icons.undo_rounded),
+                      tooltip: 'Undo',
+                    ),
+                    Container(
+                      width: 1,
+                      height: 22,
+                      color: tokens.borderSubtle,
+                    ),
+                    IconButton(
+                      key: const Key('editor_redo_btn'),
+                      onPressed: _redoStack.isEmpty ? null : _redo,
+                      icon: const Icon(Icons.redo_rounded),
+                      tooltip: 'Redo',
+                    ),
+                  ],
+                ),
               ),
               const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: modeBadgeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: modeBadgeColor.withValues(alpha: 0.5),
-                  ),
-                ),
-                child: Text(
-                  _doc.stickerType.label,
-                  style: textTheme.labelSmall?.copyWith(
-                    color: modeBadgeColor,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+              StatusPill(
+                dense: true,
+                label: _doc.stickerType.label,
+                color: modeBadgeColor,
               ),
             ],
           ),
@@ -633,32 +634,43 @@ class _EditorScreenState extends State<EditorScreen>
                   padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
                   child: _isLoadingImages
                       ? const Center(child: CircularProgressIndicator())
-                      : AnimatedBuilder(
-                          animation: _motionController,
-                          builder: (context, _) {
-                            return StickerCanvasView(
-                              document: _doc,
-                              activeBaseImage: activeBaseImg,
-                              originalUncutImage: originalImg,
-                              activeTool: _activeTool,
-                              cutoutSubMode: _cutoutSubMode,
-                              brushColor: _brushColor,
-                              brushSize: _brushSize,
-                              eraserSize: _eraserSize,
-                              selectedLayerId: _selectedLayerId,
-                              motionPhase: _motionController.value,
-                              onSelectLayer: (id) =>
-                                  setState(() => _selectedLayerId = id),
-                              onDocumentPreviewChanged: (next) =>
-                                  setState(() => _doc = next),
-                              onDocumentCommitted: _commitDoc,
-                              onMagicWandTap: _handleMagicWandTap,
-                              onEditTextLayer: (layer) =>
-                                  _addOrEditText(existing: layer),
-                              onDuplicateSelectedLayer: _duplicateSelectedLayer,
-                              onDeleteSelectedLayer: _deleteSelectedLayer,
-                            );
-                          },
+                      : Stack(
+                          children: [
+                            AnimatedBuilder(
+                              animation: _motionController,
+                              builder: (context, _) {
+                                return StickerCanvasView(
+                                  document: _doc,
+                                  activeBaseImage: activeBaseImg,
+                                  originalUncutImage: originalImg,
+                                  activeTool: _activeTool,
+                                  cutoutSubMode: _cutoutSubMode,
+                                  brushColor: _brushColor,
+                                  brushSize: _brushSize,
+                                  eraserSize: _eraserSize,
+                                  selectedLayerId: _selectedLayerId,
+                                  motionPhase: _motionController.value,
+                                  onSelectLayer: (id) =>
+                                      setState(() => _selectedLayerId = id),
+                                  onDocumentPreviewChanged: (next) =>
+                                      setState(() => _doc = next),
+                                  onDocumentCommitted: _commitDoc,
+                                  onMagicWandTap: _handleMagicWandTap,
+                                  onEditTextLayer: (layer) =>
+                                      _addOrEditText(existing: layer),
+                                  onDuplicateSelectedLayer:
+                                      _duplicateSelectedLayer,
+                                  onDeleteSelectedLayer: _deleteSelectedLayer,
+                                );
+                              },
+                            ),
+                            if (_isSegmenting)
+                              const StudioProcessingOverlay(
+                                key: Key('editor_segmenting_overlay'),
+                                label: 'Menghapus background...',
+                                subtitle: 'Berjalan di background Isolate',
+                              ),
+                          ],
                         ),
                 ),
               ),
@@ -743,94 +755,27 @@ class _EditorScreenState extends State<EditorScreen>
                             final tool = EditorTool.values[idx];
                             final isSelected = _activeTool == tool;
                             final icon = _iconForTool(tool);
-                            final hasIndicator =
-                                (tool == EditorTool.audio && _doc.hasAudio) ||
-                                    (tool == EditorTool.motion &&
-                                        _doc.isAnimated) ||
-                                    (tool == EditorTool.outline &&
-                                        _doc.outlineWidth > 0.5);
+                            Color? indicatorColor;
+                            if (tool == EditorTool.audio && _doc.hasAudio) {
+                              indicatorColor = tokens.audioAmber;
+                            } else if (tool == EditorTool.motion &&
+                                _doc.isAnimated) {
+                              indicatorColor = tokens.animatedViolet;
+                            } else if (tool == EditorTool.outline &&
+                                _doc.outlineWidth > 0.5) {
+                              indicatorColor = tokens.emeraldBright;
+                            }
 
-                            return Semantics(
-                              button: true,
+                            return StudioDockTile(
+                              key: Key('editor_tool_${tool.name}'),
+                              icon: icon,
+                              label: tool.label,
                               selected: isSelected,
-                              label: 'Alat ${tool.label}',
-                              child: InkWell(
-                                key: Key('editor_tool_${tool.name}'),
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() => _activeTool = tool);
-                                },
-                                borderRadius:
-                                    BorderRadius.circular(AppRadius.md),
-                                child: Container(
-                                  width: 78,
-                                  constraints: const BoxConstraints(minHeight: 56),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? tokens.emerald.withValues(alpha: 0.18)
-                                        : tokens.surfaceCard,
-                                    borderRadius:
-                                        BorderRadius.circular(AppRadius.md),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? tokens.emerald
-                                          : tokens.borderSubtle,
-                                    ),
-                                  ),
-                                  child: Stack(
-                                    alignment: Alignment.center,
-                                    children: [
-                                      Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            icon,
-                                            size: 20,
-                                            color: isSelected
-                                                ? tokens.emeraldBright
-                                                : tokens.textSecondary,
-                                          ),
-                                          const SizedBox(height: 3),
-                                          Text(
-                                            tool.label,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.labelSmall?.copyWith(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w700,
-                                              color: isSelected
-                                                  ? tokens.emeraldBright
-                                                  : tokens.textSecondary,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      if (hasIndicator)
-                                        Positioned(
-                                          top: 6,
-                                          right: 8,
-                                          child: Container(
-                                            width: 8,
-                                            height: 8,
-                                            decoration: BoxDecoration(
-                                              color: tool == EditorTool.audio
-                                                  ? tokens.audioAmber
-                                                  : (tool == EditorTool.motion
-                                                      ? tokens.animatedViolet
-                                                      : tokens.emeraldBright),
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                              indicatorColor: indicatorColor,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _activeTool = tool);
+                              },
                             );
                           },
                         ),

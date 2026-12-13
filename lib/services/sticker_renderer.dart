@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -126,42 +127,45 @@ class StickerRenderer {
     }
   }
 
-  /// Decodes an animated GIF file into 512x512 PNG frames inside [outputDir].
+  /// Decodes an animated GIF file into 512x512 PNG frames inside [outputDir]
+  /// on a background isolate so the UI stays responsive.
   static Future<({List<String> framePaths, int frameDurationMs})> decodeGifToFrames({
     required String gifPath,
     required String outputDir,
-  }) async {
-    final bytes = await File(gifPath).readAsBytes();
-    final decoder = img.GifDecoder();
-    final decoded = decoder.decode(bytes);
-    if (decoded == null) {
-      throw Exception('Gagal membaca file GIF.');
-    }
+  }) {
+    return Isolate.run(() async {
+      final bytes = File(gifPath).readAsBytesSync();
+      final decoder = img.GifDecoder();
+      final decoded = decoder.decode(bytes);
+      if (decoded == null) {
+        throw Exception('Gagal membaca file GIF.');
+      }
 
-    final dir = Directory(outputDir);
-    if (!await dir.exists()) await dir.create(recursive: true);
+      final dir = Directory(outputDir);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
 
-    final frames = decoded.frames;
-    final maxFrames = math.min(frames.length, 24);
-    final stride = frames.length > 24 ? (frames.length / 24).ceil() : 1;
-    final paths = <String>[];
+      final frames = decoded.frames;
+      final maxFrames = math.min(frames.length, 24);
+      final stride = frames.length > 24 ? (frames.length / 24).ceil() : 1;
+      final paths = <String>[];
 
-    var totalDur = 0;
-    var count = 0;
-    for (var i = 0; i < frames.length && paths.length < maxFrames; i += stride) {
-      final frame = frames[i];
-      final resized = img.copyResizeCropSquare(frame, size: 512);
-      final outPath =
-          '${dir.path}/gif_frame_${paths.length.toString().padLeft(3, '0')}.png';
-      await File(outPath).writeAsBytes(img.encodePng(resized));
-      paths.add(outPath);
-      final dur = frame.frameDuration > 0 ? frame.frameDuration : 100;
-      totalDur += dur * stride;
-      count++;
-    }
+      var totalDur = 0;
+      var count = 0;
+      for (var i = 0; i < frames.length && paths.length < maxFrames; i += stride) {
+        final frame = frames[i];
+        final resized = img.copyResizeCropSquare(frame, size: 512);
+        final outPath =
+            '${dir.path}/gif_frame_${paths.length.toString().padLeft(3, '0')}.png';
+        File(outPath).writeAsBytesSync(img.encodePng(resized));
+        paths.add(outPath);
+        final dur = frame.frameDuration > 0 ? frame.frameDuration : 100;
+        totalDur += dur * stride;
+        count++;
+      }
 
-    final avgDur = count > 0 ? (totalDur ~/ count).clamp(60, 400) : 100;
-    return (framePaths: paths, frameDurationMs: avgDur);
+      final avgDur = count > 0 ? (totalDur ~/ count).clamp(60, 400) : 100;
+      return (framePaths: paths, frameDurationMs: avgDur);
+    });
   }
 
   static Future<ui.Image> decodeUiImage(Uint8List bytes) async {

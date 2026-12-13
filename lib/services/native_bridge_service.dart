@@ -117,6 +117,7 @@ class NativeBridgeService {
   static const String _targetPhonePrefKey = 'stikerku_wa_target_phone';
   static void Function(IncomingFilePayload payload)? _incomingListener;
   static bool _handlerRegistered = false;
+  static Future<bool> Function()? connectivityCheckerOverride;
 
   static void _ensureMethodCallHandler() {
     if (_handlerRegistered) return;
@@ -316,6 +317,49 @@ class NativeBridgeService {
     try {
       final ok = await _channel.invokeMethod<bool>('openWhatsApp');
       return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Checks whether the device has validated internet connectivity.
+  static Future<bool> isInternetAvailable() async {
+    final override = connectivityCheckerOverride;
+    if (override != null) {
+      return override();
+    }
+    if (Platform.isAndroid) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('isInternetAvailable');
+        return ok ?? false;
+      } on MissingPluginException {
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    try {
+      final result = await InternetAddress.lookup('github.com')
+          .timeout(const Duration(seconds: 2));
+      return result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens an external HTTP/HTTPS URL using Android's browser intent.
+  static Future<bool> openExternalUrl(String url) async {
+    final trimmed = url.trim();
+    if (!(trimmed.startsWith('https://') || trimmed.startsWith('http://'))) {
+      return false;
+    }
+    try {
+      final ok = await _channel.invokeMethod<bool>('openExternalUrl', {
+        'url': trimmed,
+      });
+      return ok == true;
+    } on MissingPluginException {
+      return false;
     } catch (_) {
       return false;
     }

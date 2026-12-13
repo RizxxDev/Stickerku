@@ -7,6 +7,7 @@ import '../models/sticker_pack.dart';
 import '../services/sticker_archive_service.dart';
 import '../theme/app_theme.dart';
 import 'checkerboard_painter.dart';
+import 'stiker_ui.dart';
 
 class ImportPreviewSheet extends StatefulWidget {
   final ImportInspectionResult inspection;
@@ -136,22 +137,11 @@ class _ImportPreviewSheetState extends State<ImportPreviewSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: tokens.borderSubtle,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Text('Preview Import Stiker', style: textTheme.titleLarge),
-            const SizedBox(height: 4),
-            Text(
-              'Periksa isi file sebelum disimpan ke koleksi StikerKu.',
-              style: textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+            SheetScaffoldHeader(
+              title: 'Preview Import Stiker',
+              subtitle: 'Periksa isi file sebelum disimpan ke koleksi StikerKu.',
+              icon: Icons.file_download_rounded,
+              accentColor: tokens.emerald,
             ),
             const SizedBox(height: AppSpacing.md),
             SizedBox(

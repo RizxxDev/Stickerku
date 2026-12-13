@@ -16,6 +16,7 @@ import '../widgets/checkerboard_painter.dart';
 import '../widgets/export_options_sheet.dart';
 import '../widgets/import_preview_sheet.dart';
 import '../widgets/sound_sticker_wa_sheet.dart';
+import '../widgets/stiker_ui.dart';
 import '../widgets/whatsapp_export_helper.dart';
 
 class PackDetailScreen extends StatefulWidget {
@@ -256,8 +257,6 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
   Widget build(BuildContext context) {
     final tokens = AppTheme.tokens(context);
     final textTheme = Theme.of(context).textTheme;
-    final progress = (_pack.stickerCount / StickerPack.minWhatsAppStickers)
-        .clamp(0.0, 1.0);
 
     return Scaffold(
       appBar: AppBar(
@@ -287,19 +286,14 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            Container(
+            StudioSurfaceCard(
               margin: const EdgeInsets.fromLTRB(
                 AppSpacing.lg,
                 AppSpacing.sm,
                 AppSpacing.lg,
                 AppSpacing.md,
               ),
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              decoration: BoxDecoration(
-                color: tokens.surfaceCard,
-                borderRadius: BorderRadius.circular(AppRadius.lg),
-                border: Border.all(color: tokens.borderSubtle),
-              ),
+              accentColor: _pack.isReadyForWhatsApp ? tokens.emerald : null,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -321,7 +315,11 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                               spacing: AppSpacing.sm,
                               runSpacing: 6,
                               children: [
-                                _InfoTag(
+                                StatusPill(
+                                  dense: true,
+                                  icon: _pack.isAnimated
+                                      ? Icons.animation_rounded
+                                      : Icons.image_rounded,
                                   label: _pack.isAnimated
                                       ? 'Pack Bergerak'
                                       : 'Pack Statis',
@@ -329,7 +327,8 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                                       ? tokens.animatedViolet
                                       : tokens.emeraldBright,
                                 ),
-                                _InfoTag(
+                                StatusPill(
+                                  dense: true,
                                   label: '${_pack.stickerCount}/30 Stiker',
                                   color: _pack.isReadyForWhatsApp
                                       ? tokens.emeraldBright
@@ -356,24 +355,32 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                   ),
                   if (!_pack.isReadyForWhatsApp) ...[
                     const SizedBox(height: AppSpacing.md),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 7,
-                        backgroundColor: tokens.surfaceElevated,
-                        valueColor: AlwaysStoppedAnimation<Color>(tokens.emerald),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Butuh ${_pack.missingForWhatsApp} stiker lagi untuk memenuhi syarat minimal 3 stiker WhatsApp.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: tokens.textSecondary,
-                      ),
+                    WaReadinessBar(
+                      current: _pack.stickerCount,
+                      requiredCount: StickerPack.minWhatsAppStickers,
+                      helperText:
+                          'Butuh ${_pack.missingForWhatsApp} stiker lagi untuk memenuhi syarat minimal 3 stiker WhatsApp.',
                     ),
                   ],
                 ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                0,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              child: StudioSectionHeader(
+                title: 'Koleksi Stiker',
+                trailing: StatusPill(
+                  dense: true,
+                  label: '${_pack.stickerCount}/30',
+                  color: _pack.isReadyForWhatsApp
+                      ? tokens.emeraldBright
+                      : tokens.audioAmber,
+                ),
               ),
             ),
             Expanded(
@@ -404,20 +411,13 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                   return Semantics(
                     button: true,
                     label: 'Stiker ${item.name}. Ketuk untuk perbesar preview.',
-                    child: Material(
-                      color: tokens.surfaceCard,
-                      borderRadius: BorderRadius.circular(18),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(18),
-                        onTap: () => _openStickerPreviewModal(item, imgPath),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: tokens.borderSubtle),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
+                    child: StudioSurfaceCard(
+                      padding: EdgeInsets.zero,
+                      radius: 18,
+                      onTap: () => _openStickerPreviewModal(item, imgPath),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                               Expanded(
                                 child: ClipRRect(
                                   borderRadius: const BorderRadius.vertical(
@@ -437,6 +437,8 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                                           child: Image.file(
                                             File(imgPath),
                                             fit: BoxFit.contain,
+                                            cacheWidth: 320,
+                                            filterQuality: FilterQuality.medium,
                                           ),
                                         ),
                                       Positioned(
@@ -574,19 +576,23 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                               ),
                             ],
                           ),
-                        ),
-                      ),
                     ),
                   );
                 },
               ),
             ),
-            Padding(
+            Container(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.lg,
-                4,
+                AppSpacing.md,
                 AppSpacing.lg,
                 AppSpacing.lg,
+              ),
+              decoration: BoxDecoration(
+                color: tokens.surfaceCard,
+                border: Border(
+                  top: BorderSide(color: tokens.borderSubtle),
+                ),
               ),
               child: SizedBox(
                 width: double.infinity,
@@ -794,33 +800,6 @@ class _StickerPreviewDialogState extends State<_StickerPreviewDialog> {
               label: const Text('Hapus Stiker Ini'),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _InfoTag extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _InfoTag({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-      ),
-      child: Text(
-        label,
-        style: textTheme.labelSmall?.copyWith(
-          color: color,
-          fontWeight: FontWeight.w700,
-          fontSize: 12,
         ),
       ),
     );

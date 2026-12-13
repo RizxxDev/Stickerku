@@ -183,7 +183,7 @@ class _OpeningSplashScreenState extends State<OpeningSplashScreen>
                       alignment: const Alignment(0.62, 0.24),
                       offsetY: disableAnimations ? 0 : math.sin(t + 2.5) * 10,
                       icon: Icons.emoji_emotions_rounded,
-                      color: const Color(0xFF38BDF8),
+                      color: tokens.cameraSky,
                     ),
                   ],
                 );
@@ -339,7 +339,7 @@ class _PeelingStickerLogo extends StatelessWidget {
               padding: EdgeInsets.only(right: 6, bottom: 6),
               child: Icon(
                 Icons.mood_rounded,
-                color: Color(0xFF042211),
+                color: AppPrimitives.emerald950,
                 size: 56,
               ),
             ),
@@ -404,7 +404,7 @@ class _StickerEmblemPainter extends CustomPainter {
 
     canvas.drawPath(
       foldPath,
-      Paint()..color = const Color(0xFFD9FFE8),
+      Paint()..color = AppPrimitives.emerald200,
     );
   }
 

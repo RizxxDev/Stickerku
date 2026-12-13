@@ -752,7 +752,7 @@ class _StickerCanvasPainter extends CustomPainter {
       ..color = StikerKuTokens.dark.emeraldBright
       ..style = PaintingStyle.fill;
     final handleStroke = Paint()
-      ..color = const Color(0xFF052010)
+      ..color = AppPrimitives.emerald950
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8;
 

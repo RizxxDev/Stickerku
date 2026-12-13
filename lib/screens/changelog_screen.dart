@@ -2,14 +2,20 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/changelog_entry.dart';
+import '../services/app_update_service.dart';
+import '../services/native_bridge_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_alerts.dart';
+import '../widgets/stiker_ui.dart';
 
 class ChangelogScreen extends StatefulWidget {
   final List<ChangelogRelease> releases;
+  final Future<AppUpdateInfo?> Function()? onCheckUpdateOverride;
 
   const ChangelogScreen({
     super.key,
     this.releases = appChangelogReleases,
+    this.onCheckUpdateOverride,
   });
 
   @override
@@ -18,6 +24,44 @@ class ChangelogScreen extends StatefulWidget {
 
 class _ChangelogScreenState extends State<ChangelogScreen> {
   ChangelogCategory? _selectedCategory;
+  bool _isCheckingUpdate = false;
+
+  Future<void> _checkUpdateManually() async {
+    if (_isCheckingUpdate) return;
+    HapticFeedback.lightImpact();
+    if (!await NativeBridgeService.isInternetAvailable()) {
+      if (!mounted) return;
+      await showNoInternetAlert(
+        context,
+        featureName: 'Cek Update Aplikasi',
+      );
+      return;
+    }
+
+    setState(() => _isCheckingUpdate = true);
+    AppUpdateInfo? info;
+    try {
+      info = widget.onCheckUpdateOverride != null
+          ? await widget.onCheckUpdateOverride!()
+          : await AppUpdateService.checkForUpdate(respectDismissed: false);
+    } finally {
+      if (mounted) {
+        setState(() => _isCheckingUpdate = false);
+      }
+    }
+    if (!mounted) return;
+    if (info != null) {
+      await showAppUpdateAlert(context, info: info);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'StikerKu sudah versi terbaru (v$appCurrentVersion).',
+          ),
+        ),
+      );
+    }
+  }
 
   Color _categoryColor(StikerKuTokens tokens, ChangelogCategory cat) =>
       switch (cat) {
@@ -47,6 +91,18 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
       appBar: AppBar(
         title: const Text('Riwayat Pembaruan'),
         actions: [
+          IconButton(
+            key: const Key('changelog_check_update_btn'),
+            tooltip: 'Cek Update Aplikasi',
+            onPressed: _isCheckingUpdate ? null : _checkUpdateManually,
+            icon: _isCheckingUpdate
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update_alt_rounded),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: AppSpacing.md),
             child: Center(
@@ -160,17 +216,9 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
                       itemBuilder: (context, index) {
                         final entry = visibleReleases[index];
                         final release = entry.release;
-                        return Container(
-                          padding: const EdgeInsets.all(AppSpacing.lg),
-                          decoration: BoxDecoration(
-                            color: tokens.surfaceCard,
-                            borderRadius: BorderRadius.circular(AppRadius.lg),
-                            border: Border.all(
-                              color: release.isLatest
-                                  ? tokens.emerald.withValues(alpha: 0.45)
-                                  : tokens.borderSubtle,
-                            ),
-                          ),
+                        return StudioSurfaceCard(
+                          accentColor:
+                              release.isLatest ? tokens.emerald : null,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -182,24 +230,10 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
                                   ),
                                   const SizedBox(width: 8),
                                   if (release.isLatest)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: tokens.emerald
-                                            .withValues(alpha: 0.18),
-                                        borderRadius:
-                                            BorderRadius.circular(AppRadius.sm),
-                                      ),
-                                      child: Text(
-                                        'Terbaru',
-                                        style: textTheme.labelSmall?.copyWith(
-                                          color: tokens.emeraldBright,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
+                                    StatusPill(
+                                      dense: true,
+                                      label: 'Terbaru',
+                                      color: tokens.emeraldBright,
                                     ),
                                   const Spacer(),
                                   Text(
@@ -219,7 +253,7 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
                               ),
                               const SizedBox(height: AppSpacing.md),
                               for (var i = 0; i < entry.items.length; i++) ...[
-                                if (i > 0) const SizedBox(height: AppSpacing.sm),
+                                if (i > 0) const SizedBox(height: 10),
                                 _ChangelogItemRow(
                                   item: entry.items[i],
                                   badgeColor: _categoryColor(
@@ -255,48 +289,52 @@ class _ChangelogItemRow extends StatelessWidget {
     final tokens = AppTheme.tokens(context);
     final textTheme = Theme.of(context).textTheme;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          constraints: const BoxConstraints(minWidth: 82),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: badgeColor.withValues(alpha: 0.16),
-            borderRadius: BorderRadius.circular(AppRadius.sm),
-            border: Border.all(color: badgeColor.withValues(alpha: 0.45)),
-          ),
-          child: Text(
-            item.category.label,
-            style: textTheme.labelSmall?.copyWith(
-              color: badgeColor,
-              fontWeight: FontWeight.w800,
-              fontSize: 11,
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            width: 3,
+            margin: const EdgeInsets.symmetric(vertical: 2),
+            decoration: BoxDecoration(
+              color: badgeColor.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                item.title,
-                style: textTheme.titleSmall?.copyWith(fontSize: 13.5),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                item.description,
-                style: textTheme.bodySmall?.copyWith(
-                  color: tokens.textSecondary,
-                  fontSize: 12.5,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    StatusPill(
+                      dense: true,
+                      label: item.category.label,
+                      color: badgeColor,
+                    ),
+                    Text(
+                      item.title,
+                      style: textTheme.titleSmall?.copyWith(fontSize: 13.5),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 4),
+                Text(
+                  item.description,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: tokens.textSecondary,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
