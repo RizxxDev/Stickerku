@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ var (
 	bridgeState      = "unpaired"
 	lastPairError    string
 	lastPairReqTime  time.Time
+	authenticatedAt  time.Time
 	rateLimitUntil   time.Time
 	idleTimer        *time.Timer
 	connectedCondCh  chan struct{}
@@ -48,6 +50,9 @@ var (
 
 	logMu   sync.Mutex
 	logRing []string
+
+	// lifecycleMu serializes Init/Logout/store-reset so Init can never run in the middle of Logout.
+	lifecycleMu sync.Mutex
 )
 
 type ringLogger struct {
@@ -103,6 +108,8 @@ func logStage(msg string, args ...any) {
 // Init opens the local SQLite session store to check whether WhatsApp is already paired,
 // without opening any background WebSocket connection (on-demand only).
 func Init(dbPath string) error {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -129,6 +136,11 @@ func Init(dbPath string) error {
 	store.DeviceProps.Os = proto.String("Linux")
 	store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_CHROME.Enum()
 
+	// Ensure Android modernc.org/sqlite has a writable temp directory (avoids SQLITE_IOERR_GETTEMPPATH 6410)
+	tempDir := filepath.Dir(dbPath)
+	_ = os.Setenv("TMPDIR", tempDir)
+	_ = os.Setenv("SQLITE_TMPDIR", tempDir)
+
 	storeDBPath = dbPath
 	if err := openStoreLocked(context.Background()); err != nil {
 		return err
@@ -139,7 +151,7 @@ func Init(dbPath string) error {
 }
 
 func openStoreLocked(ctx context.Context) error {
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", storeDBPath)
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=temp_store(MEMORY)", storeDBPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return fmt.Errorf("gagal membuka database sesi WA: %w", err)
@@ -179,6 +191,9 @@ func attachEventHandler(cli *whatsmeow.Client) {
 			if client == cli {
 				bridgeState = "connected"
 				lastPairError = ""
+				if cli.Store != nil && cli.Store.ID != nil {
+					authenticatedAt = time.Now()
+				}
 				if connectedCondCh != nil {
 					close(connectedCondCh)
 					connectedCondCh = nil
@@ -297,15 +312,16 @@ func GetStatusJSON() string {
 	}
 
 	payload := map[string]any{
-		"status":       bridgeState,
-		"paired":       paired,
-		"connected":    connected,
-		"userJid":      userJid,
-		"userName":     userName,
-		"cooldownSec":  cooldownSec,
-		"rateLimitSec": rateLimitSec,
-		"lastError":    lastPairError,
-		"logs":         getLogsSnapshot(),
+		"status":        bridgeState,
+		"paired":        paired,
+		"connected":     connected,
+		"authenticated": !authenticatedAt.IsZero(),
+		"userJid":       userJid,
+		"userName":      userName,
+		"cooldownSec":   cooldownSec,
+		"rateLimitSec":  rateLimitSec,
+		"lastError":     lastPairError,
+		"logs":          getLogsSnapshot(),
 	}
 	b, _ := json.Marshal(payload)
 	return string(b)
@@ -331,6 +347,11 @@ func RequestPairingCode(phone string) (string, error) {
 	if len(normalized) < 8 || len(normalized) > 15 {
 		return "", errors.New("nomor WhatsApp tidak valid (gunakan awalan kode negara, misal 62812xxx)")
 	}
+
+	lifecycleMu.Lock()
+	var lifecycleOnce sync.Once
+	releaseLifecycle := func() { lifecycleOnce.Do(lifecycleMu.Unlock) }
+	defer releaseLifecycle()
 
 	mu.Lock()
 	now := time.Now()
@@ -374,8 +395,10 @@ func RequestPairingCode(phone string) (string, error) {
 	cli := client
 	bridgeState = "pairing"
 	lastPairError = ""
+	authenticatedAt = time.Time{}
 	lastPairReqTime = now
 	mu.Unlock()
+	releaseLifecycle()
 
 	logStage("RequestPairingCode dimulai (%s)", normalized)
 
@@ -441,6 +464,9 @@ func RequestPairingCode(phone string) (string, error) {
 
 // Logout disconnects any active WhatsApp session and clears the local SQLite session database.
 func Logout() error {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+
 	mu.Lock()
 	stopIdleTimerLocked()
 	cli := client
@@ -450,6 +476,7 @@ func Logout() error {
 	container = nil
 	bridgeState = "unpaired"
 	lastPairError = ""
+	authenticatedAt = time.Time{}
 	lastPairReqTime = time.Time{}
 	rateLimitUntil = time.Time{}
 	mu.Unlock()
@@ -529,9 +556,36 @@ func ensureConnected(ctx context.Context) (*whatsmeow.Client, error) {
 	return cli, nil
 }
 
+// Log appends a stage line coming from the native layer to the diagnostic log ring buffer.
+func Log(msg string) {
+	logStage("%s", msg)
+}
+
 // SendSoundSticker sends an animated WebP + Ogg/Opus 48kHz audio pair inside WhatsApp's
 // native audioStickerMessage (Field 134 -> FutureProofMessage -> StickerMessage Field 26 AudioMessage).
 func SendSoundSticker(
+	webpPath string,
+	audioPath string,
+	packId string,
+	packName string,
+	publisher string,
+	emojisCSV string,
+	durationMs int,
+	targetPhone string,
+) (string, error) {
+	logStage("SendSoundSticker mulai")
+	res, err := sendSoundStickerInner(webpPath, audioPath, packId, packName, publisher, emojisCSV, durationMs, targetPhone)
+	if err != nil {
+		logStage("SendSoundSticker gagal: %v", err)
+		mu.Lock()
+		lastPairError = err.Error()
+		mu.Unlock()
+		return "", err
+	}
+	return res, nil
+}
+
+func sendSoundStickerInner(
 	webpPath string,
 	audioPath string,
 	packId string,
@@ -550,13 +604,25 @@ func SendSoundSticker(
 		return "", fmt.Errorf("gagal membaca file audio stiker: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	oggInfo, err := validateOggOpusBytes(audioBytes)
+	if err != nil {
+		return "", fmt.Errorf("file audio Ogg/Opus tidak valid: %w", err)
+	}
+	logStage("Ogg/Opus valid (%d KB, %d page, %d pkt, preSkip=%d, dur=%.2fs)",
+		len(audioBytes)/1024, oggInfo.PageCount, oggInfo.PacketCount, oggInfo.PreSkip, float64(oggInfo.DurationMs)/1000.0)
+	if durationMs <= 0 && oggInfo.DurationMs > 0 {
+		durationMs = oggInfo.DurationMs
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	connStart := time.Now()
 	cli, err := ensureConnected(ctx)
 	if err != nil {
 		return "", err
 	}
+	logStage("Koneksi WA siap (%d ms)", time.Since(connStart).Milliseconds())
 
 	emojis := splitEmojis(emojisCSV)
 	soundSHA := computeSHA256Base64(audioBytes)
@@ -577,11 +643,18 @@ func SendSoundSticker(
 		logStage("Upload WebP gagal: %v", err)
 		return "", fmt.Errorf("gagal mengunggah visual stiker ke WhatsApp: %w", err)
 	}
+	logStage("Upload WebP ok (%d KB)", len(finalWebp)/1024)
 	audioUpload, err := cli.Upload(ctx, audioBytes, whatsmeow.MediaAudio)
 	if err != nil {
 		logStage("Upload Audio gagal: %v", err)
 		return "", fmt.Errorf("gagal mengunggah audio stiker ke WhatsApp: %w", err)
 	}
+	shortPath := audioUpload.DirectPath
+	if qIdx := strings.IndexByte(shortPath, '?'); qIdx > 0 {
+		shortPath = shortPath[:qIdx]
+	}
+	nowSec := time.Now().Unix()
+	logStage("Upload audio ok (%d KB, path=%s, keyTs=%d)", len(audioBytes)/1024, shortPath, nowSec)
 
 	msg := buildAudioStickerMessage(stickerUpload, audioUpload, emojis, durationMs)
 
@@ -593,10 +666,11 @@ func SendSoundSticker(
 		targetJID = cli.Store.ID.ToNonAD()
 	}
 
-	sendResp, err := cli.SendMessage(ctx, targetJID, msg)
+	sendResp, err := cli.SendMessage(ctx, targetJID, msg, whatsmeow.SendRequestExtra{Timeout: 30 * time.Second})
 	if err != nil {
 		return "", fmt.Errorf("gagal mengirim Sound Sticker ke WhatsApp: %w", err)
 	}
+	logStage("SendMessage ack (id=%s)", sendResp.ID)
 
 	mu.Lock()
 	resetIdleTimerLocked()
@@ -636,32 +710,35 @@ func buildAudioStickerMessage(
 	if secs < 1 {
 		secs = 1
 	}
+	nowSec := time.Now().Unix()
 
 	audioMsg := &waE2E.AudioMessage{
-		URL:           proto.String(audioUpload.URL),
-		DirectPath:    proto.String(audioUpload.DirectPath),
-		MediaKey:      audioUpload.MediaKey,
-		FileEncSHA256: audioUpload.FileEncSHA256,
-		FileSHA256:    audioUpload.FileSHA256,
-		FileLength:    proto.Uint64(audioUpload.FileLength),
-		Mimetype:      proto.String("audio/ogg; codecs=opus"),
-		Seconds:       proto.Uint32(secs),
-		PTT:           proto.Bool(false),
+		URL:               proto.String(audioUpload.URL),
+		DirectPath:        proto.String(audioUpload.DirectPath),
+		MediaKey:          audioUpload.MediaKey,
+		MediaKeyTimestamp: proto.Int64(nowSec),
+		FileEncSHA256:     audioUpload.FileEncSHA256,
+		FileSHA256:        audioUpload.FileSHA256,
+		FileLength:        proto.Uint64(audioUpload.FileLength),
+		Mimetype:          proto.String("audio/ogg; codecs=opus"),
+		Seconds:           proto.Uint32(secs),
+		PTT:               proto.Bool(false),
 	}
 
 	stickerMsg := &waE2E.StickerMessage{
-		URL:           proto.String(stickerUpload.URL),
-		DirectPath:    proto.String(stickerUpload.DirectPath),
-		MediaKey:      stickerUpload.MediaKey,
-		FileEncSHA256: stickerUpload.FileEncSHA256,
-		FileSHA256:    stickerUpload.FileSHA256,
-		FileLength:    proto.Uint64(stickerUpload.FileLength),
-		Mimetype:      proto.String("image/webp"),
-		Width:         proto.Uint32(stickerDim),
-		Height:        proto.Uint32(stickerDim),
-		IsAnimated:    proto.Bool(true),
-		StickerSentTS: proto.Int64(time.Now().UnixMilli()),
-		Emojis:        proto.String(strings.Join(emojis, "")),
+		URL:               proto.String(stickerUpload.URL),
+		DirectPath:        proto.String(stickerUpload.DirectPath),
+		MediaKey:          stickerUpload.MediaKey,
+		MediaKeyTimestamp: proto.Int64(nowSec),
+		FileEncSHA256:     stickerUpload.FileEncSHA256,
+		FileSHA256:        stickerUpload.FileSHA256,
+		FileLength:        proto.Uint64(stickerUpload.FileLength),
+		Mimetype:          proto.String("image/webp"),
+		Width:             proto.Uint32(stickerDim),
+		Height:            proto.Uint32(stickerDim),
+		IsAnimated:        proto.Bool(true),
+		StickerSentTS:     proto.Int64(time.Now().UnixMilli()),
+		Emojis:            proto.String(strings.Join(emojis, "")),
 		Audio: &waE2E.StickerMessage_AudioMessage{
 			AudioMessage: audioMsg,
 		},

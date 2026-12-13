@@ -25,6 +25,10 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.TimeoutException
+
+/** Raised when the Ogg/Opus conversion required for a WhatsApp Sound Sticker fails. */
+class AudioOpusException(message: String) : Exception(message)
 
 object VideoMediaHelper {
     private const val FRAME_SIZE = 512
@@ -171,22 +175,82 @@ object VideoMediaHelper {
     }
 
     /**
-     * Transcodes startMs..endMs audio segment to 48 kHz mono Opus inside an Ogg container (API 29+).
+     * Growable byte FIFO used to align decoded PCM into exact encoder frames.
+     */
+    private class PcmByteFifo {
+        private var buf = ByteArray(64 * 1024)
+        private var head = 0
+        private var tail = 0
+
+        val size: Int get() = tail - head
+
+        fun isEmpty(): Boolean = size == 0
+
+        fun append(src: ByteArray) {
+            if (src.isEmpty()) return
+            val n = size
+            if (tail + src.size > buf.size) {
+                val target = if (n + src.size > buf.size) {
+                    ByteArray(maxOf(buf.size * 2, n + src.size))
+                } else {
+                    buf
+                }
+                System.arraycopy(buf, head, target, 0, n)
+                buf = target
+                head = 0
+                tail = n
+            }
+            System.arraycopy(src, 0, buf, tail, src.size)
+            tail += src.size
+        }
+
+        /** Reads exactly [frameBytes] bytes; pads with zeros if fewer bytes remain. */
+        fun consumePadded(frameBytes: Int): ByteArray {
+            val out = ByteArray(frameBytes)
+            val take = minOf(size, frameBytes)
+            System.arraycopy(buf, head, out, 0, take)
+            head += take
+            if (head == tail) {
+                head = 0
+                tail = 0
+            }
+            return out
+        }
+    }
+
+    private fun checkTranscodeDeadline(deadlineNs: Long, label: String, deadlineMs: Long) {
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("$label dibatalkan")
+        }
+        if (System.nanoTime() > deadlineNs) {
+            throw TimeoutException("$label melebihi batas waktu ${deadlineMs / 1000} detik")
+        }
+    }
+
+    /**
+     * Transcodes startMs..endMs audio segment to 48 kHz mono Opus inside an RFC 7845 Ogg container (API 29+).
+     *
+     * Uses a single non-blocking pump loop: encoder output is always fully drained before more
+     * input is queued (prevents backpressure deadlock), PCM is re-chunked into exact 20 ms Opus
+     * frames, raw Opus packets are wrapped via pure-Kotlin [OggOpusMuxer] (avoiding OEM
+     * MediaMuxer OggWriter header bugs), and the written file is self-checked with MediaCodec decode.
      */
     private fun transcodeAudioToOpusOgg(
         inputPath: String,
         startMs: Long,
         endMs: Long,
-        outputPath: String
+        outputPath: String,
+        deadlineMs: Long = 20_000L
     ): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val opusEncoderInfo = selectAudioEncoder(MediaFormat.MIMETYPE_AUDIO_OPUS) ?: return null
+        val deadlineNs = System.nanoTime() + deadlineMs * 1_000_000L
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
-        var muxer: MediaMuxer? = null
-        var muxerStarted = false
+        val outFile = File(outputPath)
+        var success = false
 
         try {
             extractor.setDataSource(inputPath)
@@ -238,21 +302,98 @@ object VideoMediaHelper {
             encoder.configure(opusFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
 
-            val outFile = File(outputPath)
-            outFile.parentFile?.mkdirs()
-            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
-
-            var muxTrack = -1
-            var extractorDone = false
-            var decoderDone = false
-            var encoderDone = false
+            val frameSamples = 960
+            val frameBytes = frameSamples * 2
+            val fifo = PcmByteFifo()
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
-            var totalOutSamples = 0L
+            val packets = ArrayList<ByteArray>(256)
+            var preSkip = 312
+            var extractorDone = false
+            var decoderDone = false
+            var encoderEosQueued = false
+            var encoderDone = false
+            var totalInSamples = 0L
 
             while (!encoderDone) {
-                if (!extractorDone) {
-                    val inIdx = decoder.dequeueInputBuffer(5_000)
+                checkTranscodeDeadline(deadlineNs, "Konversi audio ke Opus", deadlineMs)
+                var progressed = false
+
+                // 1) Drain ALL pending encoder output first.
+                while (true) {
+                    val encOutIdx = encoder.dequeueOutputBuffer(encInfo, 0)
+                    if (encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val csd0 = encoder.outputFormat.getByteBuffer("csd-0")
+                        if (csd0 != null && csd0.remaining() >= 19) {
+                            val dup = csd0.duplicate()
+                            val csdBytes = ByteArray(dup.remaining())
+                            dup.get(csdBytes)
+                            preSkip = OggOpusMuxer.extractPreSkipFromCsd(csdBytes)
+                        }
+                        progressed = true
+                        continue
+                    }
+                    if (encOutIdx < 0) break
+                    val outBuf = encoder.getOutputBuffer(encOutIdx)!!
+                    if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                        if (encInfo.size > 0) {
+                            val cfgBytes = ByteArray(encInfo.size)
+                            outBuf.position(encInfo.offset)
+                            outBuf.limit(encInfo.offset + encInfo.size)
+                            outBuf.get(cfgBytes)
+                            preSkip = OggOpusMuxer.extractPreSkipFromCsd(cfgBytes)
+                        }
+                    } else if (encInfo.size > 0) {
+                        val pkt = ByteArray(encInfo.size)
+                        outBuf.position(encInfo.offset)
+                        outBuf.limit(encInfo.offset + encInfo.size)
+                        outBuf.get(pkt)
+                        packets.add(pkt)
+                    }
+                    val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    encoder.releaseOutputBuffer(encOutIdx, false)
+                    progressed = true
+                    if (isEos) {
+                        encoderDone = true
+                        break
+                    }
+                }
+                if (encoderDone) break
+
+                // 2) Feed encoder with exact 20 ms frames (never blocks).
+                while (fifo.size >= frameBytes || (decoderDone && !fifo.isEmpty())) {
+                    val encInIdx = encoder.dequeueInputBuffer(0)
+                    if (encInIdx < 0) break
+                    val encBuf = encoder.getInputBuffer(encInIdx)!!
+                    encBuf.clear()
+                    val frame = fifo.consumePadded(frameBytes)
+                    encBuf.put(frame)
+                    val ptsUs = (totalInSamples * 1_000_000L) / targetRate
+                    encoder.queueInputBuffer(encInIdx, 0, frameBytes, ptsUs, 0)
+                    totalInSamples += frameSamples
+                    progressed = true
+                }
+
+                // 3) Queue encoder EOS only once it was really accepted.
+                if (decoderDone && fifo.isEmpty() && !encoderEosQueued) {
+                    val encInIdx = encoder.dequeueInputBuffer(0)
+                    if (encInIdx >= 0) {
+                        val ptsUs = (totalInSamples * 1_000_000L) / targetRate
+                        encoder.queueInputBuffer(
+                            encInIdx,
+                            0,
+                            0,
+                            ptsUs,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        )
+                        encoderEosQueued = true
+                        progressed = true
+                    }
+                }
+
+                // 4) Feed decoder.
+                if (!extractorDone && fifo.size < 64 * 1024) {
+                    val inIdx = decoder.dequeueInputBuffer(0)
                     if (inIdx >= 0) {
                         val buf = decoder.getInputBuffer(inIdx)!!
                         val size = extractor.readSampleData(buf, 0)
@@ -264,11 +405,13 @@ object VideoMediaHelper {
                             decoder.queueInputBuffer(inIdx, 0, size, sampleTime, 0)
                             extractor.advance()
                         }
+                        progressed = true
                     }
                 }
 
-                if (!decoderDone) {
-                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 5_000)
+                // 5) Drain decoder output into the PCM FIFO.
+                if (!decoderDone && fifo.size < 64 * 1024) {
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 2_000)
                     if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         val fmt = decoder.outputFormat
                         if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
@@ -277,6 +420,7 @@ object VideoMediaHelper {
                         if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             srcChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         }
+                        progressed = true
                     } else if (outIdx >= 0) {
                         val pcmBuf = decoder.getOutputBuffer(outIdx)!!
                         val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
@@ -284,60 +428,37 @@ object VideoMediaHelper {
                             val rawPcm = ByteArray(decInfo.size)
                             pcmBuf.position(decInfo.offset)
                             pcmBuf.get(rawPcm)
-
-                            val resampledPcm = resamplePcm16ToMono48k(rawPcm, srcSampleRate, srcChannels)
-                            var offset = 0
-                            while (offset < resampledPcm.size) {
-                                val encInIdx = encoder.dequeueInputBuffer(10_000)
-                                if (encInIdx >= 0) {
-                                    val encBuf = encoder.getInputBuffer(encInIdx)!!
-                                    encBuf.clear()
-                                    val chunkLen = minOf(encBuf.remaining(), resampledPcm.size - offset)
-                                    encBuf.put(resampledPcm, offset, chunkLen)
-                                    val ptsUs = (totalOutSamples * 1_000_000L) / targetRate
-                                    encoder.queueInputBuffer(encInIdx, 0, chunkLen, ptsUs, 0)
-                                    totalOutSamples += (chunkLen / 2)
-                                    offset += chunkLen
-                                }
-                            }
+                            fifo.append(resamplePcm16ToMono48k(rawPcm, srcSampleRate, srcChannels))
                         }
                         decoder.releaseOutputBuffer(outIdx, false)
-                        if (isEos) {
-                            val encInIdx = encoder.dequeueInputBuffer(10_000)
-                            if (encInIdx >= 0) {
-                                val ptsUs = (totalOutSamples * 1_000_000L) / targetRate
-                                encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            }
-                            decoderDone = true
-                        }
+                        if (isEos) decoderDone = true
+                        progressed = true
                     }
                 }
 
-                val encOutIdx = encoder.dequeueOutputBuffer(encInfo, 5_000)
-                when {
-                    encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        muxTrack = muxer.addTrack(encoder.outputFormat)
-                        muxer.start()
-                        muxerStarted = true
-                    }
-                    encOutIdx >= 0 -> {
-                        val outBuf = encoder.getOutputBuffer(encOutIdx)!!
-                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                            encInfo.size = 0
-                        }
-                        if (encInfo.size > 0 && muxerStarted) {
-                            outBuf.position(encInfo.offset)
-                            outBuf.limit(encInfo.offset + encInfo.size)
-                            muxer.writeSampleData(muxTrack, outBuf, encInfo)
-                        }
-                        encoder.releaseOutputBuffer(encOutIdx, false)
-                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            encoderDone = true
-                        }
-                    }
-                }
+                if (!progressed) Thread.sleep(2)
             }
-            return if (outFile.exists() && outFile.length() > 128) outFile.absolutePath else null
+
+            if (packets.isEmpty()) return null
+
+            val (oggBytes, _) = OggOpusMuxer.buildOggOpus(
+                packets = packets,
+                preSkip = preSkip,
+                vendor = "StikerKu"
+            )
+            if (OggOpusMuxer.inspectOggOpus(oggBytes) == null) {
+                throw AudioOpusException("Struktur Ogg/Opus tidak valid setelah muxing")
+            }
+
+            outFile.parentFile?.mkdirs()
+            outFile.writeBytes(oggBytes)
+
+            if (!verifyOggOpusDecodable(outFile.absolutePath)) {
+                throw AudioOpusException("Hasil konversi Ogg/Opus gagal lolos uji decode lokal")
+            }
+
+            success = outFile.exists() && outFile.length() > 128
+            return if (success) outFile.absolutePath else null
         } finally {
             try {
                 decoder?.stop()
@@ -349,13 +470,194 @@ object VideoMediaHelper {
                 encoder?.release()
             } catch (_: Exception) {
             }
+            extractor.release()
+            if (!success) {
+                try {
+                    outFile.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies that [oggPath] is readable by Android's MediaExtractor and decodable into PCM
+     * by the device's Opus MediaCodec decoder before uploading to WhatsApp.
+     */
+    private fun verifyOggOpusDecodable(oggPath: String): Boolean {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        return try {
+            extractor.setDataSource(oggPath)
+            var trackIdx = -1
+            var fmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val trackFmt = extractor.getTrackFormat(i)
+                val mime = trackFmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.equals(MediaFormat.MIMETYPE_AUDIO_OPUS, ignoreCase = true)) {
+                    trackIdx = i
+                    fmt = trackFmt
+                    break
+                }
+            }
+            if (trackIdx < 0 || fmt == null) return false
+            extractor.selectTrack(trackIdx)
+
+            decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            decoder.configure(fmt, null, null, 0)
+            decoder.start()
+
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var fedPackets = 0
+            var decodedBytes = 0
+            val deadlineNs = System.nanoTime() + 1_500_000_000L
+
+            while (System.nanoTime() < deadlineNs) {
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(2_000)
+                    if (inIdx >= 0) {
+                        val buf = decoder.getInputBuffer(inIdx)!!
+                        val sz = if (fedPackets < 10) extractor.readSampleData(buf, 0) else -1
+                        if (sz < 0) {
+                            decoder.queueInputBuffer(
+                                inIdx,
+                                0,
+                                0,
+                                0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputDone = true
+                        } else {
+                            val pts = extractor.sampleTime.coerceAtLeast(0L)
+                            decoder.queueInputBuffer(inIdx, 0, sz, pts, 0)
+                            extractor.advance()
+                            fedPackets++
+                        }
+                    }
+                }
+
+                val outIdx = decoder.dequeueOutputBuffer(info, 5_000)
+                if (outIdx >= 0) {
+                    if (info.size > 0) {
+                        decodedBytes += info.size
+                    }
+                    val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    if (decodedBytes > 0 || eos) break
+                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
+                    Thread.sleep(2)
+                }
+            }
+            decodedBytes > 0
+        } catch (_: Exception) {
+            false
+        } finally {
             try {
-                if (muxerStarted) muxer?.stop()
-                muxer?.release()
+                decoder?.stop()
+                decoder?.release()
             } catch (_: Exception) {
             }
-            extractor.release()
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
         }
+    }
+
+    /**
+     * Returns a ready-to-send Ogg/Opus 48 kHz mono file for [inputPath], converting (once) and
+     * caching the result under [cacheDir]/wa_audio_cache. Throws [AudioOpusException] on failure.
+     */
+    fun transcodeToOpusCached(
+        inputPath: String,
+        durationMs: Long,
+        cacheDir: File
+    ): Map<String, Any> {
+        val srcFile = File(inputPath)
+        if (!srcFile.exists()) {
+            throw AudioOpusException("File audio tidak ditemukan: $inputPath")
+        }
+        if (inputPath.lowercase().endsWith(".ogg") && srcFile.length() > 128) {
+            val srcInfo = try {
+                OggOpusMuxer.inspectOggOpus(srcFile.readBytes())
+            } catch (_: Exception) {
+                null
+            }
+            if (srcInfo != null && verifyOggOpusDecodable(srcFile.absolutePath)) {
+                return mapOf(
+                    "path" to srcFile.absolutePath,
+                    "cached" to true,
+                    "elapsedMs" to 0L,
+                    "sizeBytes" to srcFile.length(),
+                    "packets" to srcInfo.packetCount,
+                    "preSkip" to srcInfo.preSkip,
+                    "durationMs" to srcInfo.durationMs,
+                    "decodeOk" to true
+                )
+            }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            throw AudioOpusException("Konversi Ogg/Opus butuh Android 10 (API 29) atau lebih baru")
+        }
+
+        val safeDur = durationMs.coerceIn(500L, 15_000L)
+        val keyRaw = "v2|${srcFile.absolutePath}|${srcFile.length()}|${srcFile.lastModified()}|$safeDur"
+        val keyHex = MessageDigest.getInstance("SHA-256")
+            .digest(keyRaw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(20)
+        val cacheFile = File(File(cacheDir, "wa_audio_cache").apply { mkdirs() }, "opus_$keyHex.ogg")
+        if (cacheFile.exists() && cacheFile.length() > 128) {
+            val cachedInfo = try {
+                OggOpusMuxer.inspectOggOpus(cacheFile.readBytes())
+            } catch (_: Exception) {
+                null
+            }
+            if (cachedInfo != null) {
+                return mapOf(
+                    "path" to cacheFile.absolutePath,
+                    "cached" to true,
+                    "elapsedMs" to 0L,
+                    "sizeBytes" to cacheFile.length(),
+                    "packets" to cachedInfo.packetCount,
+                    "preSkip" to cachedInfo.preSkip,
+                    "durationMs" to cachedInfo.durationMs,
+                    "decodeOk" to true
+                )
+            }
+            cacheFile.delete()
+        }
+
+        val tempOut = File(cacheFile.parentFile, "opus_$keyHex.part.ogg")
+        val startedAt = System.currentTimeMillis()
+        val produced = try {
+            transcodeAudioToOpusOgg(inputPath, 0L, safeDur, tempOut.absolutePath, deadlineMs = 20_000L)
+        } catch (e: Exception) {
+            tempOut.delete()
+            throw AudioOpusException(e.message ?: e.javaClass.simpleName)
+        }
+        if (produced == null) {
+            tempOut.delete()
+            throw AudioOpusException("Perangkat tidak mendukung encoder Ogg/Opus atau track audio tidak valid")
+        }
+        cacheFile.delete()
+        if (!tempOut.renameTo(cacheFile)) {
+            tempOut.delete()
+            throw AudioOpusException("Gagal menyimpan hasil konversi Opus ke cache")
+        }
+        val outInfo = OggOpusMuxer.inspectOggOpus(cacheFile.readBytes())
+            ?: throw AudioOpusException("File cache Ogg/Opus tidak valid")
+        return mapOf(
+            "path" to cacheFile.absolutePath,
+            "cached" to false,
+            "elapsedMs" to (System.currentTimeMillis() - startedAt),
+            "sizeBytes" to cacheFile.length(),
+            "packets" to outInfo.packetCount,
+            "preSkip" to outInfo.preSkip,
+            "durationMs" to outInfo.durationMs,
+            "decodeOk" to true
+        )
     }
 
     private fun selectAudioEncoder(mime: String): MediaCodecInfo? {
@@ -1080,8 +1382,10 @@ object VideoMediaHelper {
         inputPath: String,
         startMs: Long,
         endMs: Long,
-        outputPath: String
+        outputPath: String,
+        deadlineMs: Long = 20_000L
     ): String? {
+        val deadlineNs = System.nanoTime() + deadlineMs * 1_000_000L
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -1149,8 +1453,43 @@ object VideoMediaHelper {
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
             var totalOutFrames = 0L
+            var encoderEosQueued = false
+            val enc: MediaCodec = encoder!!
+            val mux: MediaMuxer = muxer!!
+
+            // Drains every pending encoder output so the encoder never stalls on backpressure.
+            fun drainEncoder(firstTimeoutUs: Long = 0L) {
+                var timeoutUs = firstTimeoutUs
+                while (true) {
+                    val encOutIdx = enc.dequeueOutputBuffer(encInfo, timeoutUs)
+                    timeoutUs = 0L
+                    if (encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        muxTrack = mux.addTrack(enc.outputFormat)
+                        mux.start()
+                        muxerStarted = true
+                        continue
+                    }
+                    if (encOutIdx < 0) return
+                    val outBuf = enc.getOutputBuffer(encOutIdx)!!
+                    if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                        encInfo.size = 0
+                    }
+                    if (encInfo.size > 0 && muxerStarted) {
+                        outBuf.position(encInfo.offset)
+                        outBuf.limit(encInfo.offset + encInfo.size)
+                        mux.writeSampleData(muxTrack, outBuf, encInfo)
+                    }
+                    val isEncEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    enc.releaseOutputBuffer(encOutIdx, false)
+                    if (isEncEos) {
+                        encoderDone = true
+                        return
+                    }
+                }
+            }
 
             while (!encoderDone) {
+                checkTranscodeDeadline(deadlineNs, "Konversi audio ke AAC", deadlineMs)
                 if (!extractorDone) {
                     val inIdx = decoder.dequeueInputBuffer(5_000)
                     if (inIdx >= 0) {
@@ -1188,7 +1527,9 @@ object VideoMediaHelper {
                             var offset = 0
                             val bytesPerFrame = (2 * channelCount.coerceAtLeast(1))
                             while (offset < pcmBytes.size) {
-                                val encInIdx = encoder.dequeueInputBuffer(10_000)
+                                checkTranscodeDeadline(deadlineNs, "Konversi audio ke AAC", deadlineMs)
+                                drainEncoder()
+                                val encInIdx = encoder.dequeueInputBuffer(2_000)
                                 if (encInIdx >= 0) {
                                     val encBuf = encoder.getInputBuffer(encInIdx)!!
                                     encBuf.clear()
@@ -1203,40 +1544,30 @@ object VideoMediaHelper {
                         }
                         decoder.releaseOutputBuffer(outIdx, false)
                         if (isEos) {
-                            val encInIdx = encoder.dequeueInputBuffer(10_000)
-                            if (encInIdx >= 0) {
-                                val pts = (totalOutFrames * 1_000_000L) / sampleRate.coerceAtLeast(8000)
-                                encoder.queueInputBuffer(encInIdx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            }
                             decoderDone = true
                         }
                     }
                 }
 
-                val encOutIdx = encoder.dequeueOutputBuffer(encInfo, 5_000)
-                when {
-                    encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        muxTrack = muxer.addTrack(encoder.outputFormat)
-                        muxer.start()
-                        muxerStarted = true
-                    }
-                    encOutIdx >= 0 -> {
-                        val outBuf = encoder.getOutputBuffer(encOutIdx)!!
-                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                            encInfo.size = 0
-                        }
-                        if (encInfo.size > 0 && muxerStarted) {
-                            outBuf.position(encInfo.offset)
-                            outBuf.limit(encInfo.offset + encInfo.size)
-                            muxer.writeSampleData(muxTrack, outBuf, encInfo)
-                        }
-                        encoder.releaseOutputBuffer(encOutIdx, false)
-                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            encoderDone = true
-                        }
+                // Queue encoder EOS only once the encoder really accepted it (retried every pass).
+                if (decoderDone && !encoderEosQueued) {
+                    val encInIdx = encoder.dequeueInputBuffer(2_000)
+                    if (encInIdx >= 0) {
+                        val pts = (totalOutFrames * 1_000_000L) / sampleRate.coerceAtLeast(8000)
+                        encoder.queueInputBuffer(encInIdx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        encoderEosQueued = true
                     }
                 }
+
+                drainEncoder(firstTimeoutUs = 5_000L)
             }
+
+            if (muxerStarted) {
+                mux.stop()
+                muxerStarted = false
+            }
+            mux.release()
+            muxer = null
             return if (outFile.exists() && outFile.length() > 0) outFile.absolutePath else null
         } catch (_: Exception) {
             return null

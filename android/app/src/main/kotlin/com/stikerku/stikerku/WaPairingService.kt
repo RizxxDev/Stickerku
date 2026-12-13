@@ -78,6 +78,8 @@ class WaPairingService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentCode: String? = null
     private var startedAtMs: Long = 0L
+    private var connectedSinceMs: Long = 0L
+    private var updatedSyncNotif = false
     private var polling = false
 
     private val pollRunnable = object : Runnable {
@@ -89,15 +91,28 @@ class WaPairingService : Service() {
             }
             pollExecutor.execute {
                 var shouldStop = false
+                var showSyncUpdate = false
                 try {
                     val jsonStr = Wabridge.getStatusJSON()
                     if (jsonStr.isNotEmpty()) {
                         val obj = JSONObject(jsonStr)
                         val paired = obj.optBoolean("paired", false)
+                        val connected = obj.optBoolean("connected", false)
+                        val authenticated = obj.optBoolean("authenticated", false)
                         val status = obj.optString("status", "")
                         val lastErr = obj.optString("lastError", "")
-                        if (paired || (status == "unpaired" && lastErr.isNotEmpty())) {
+
+                        if (status == "unpaired" && lastErr.isNotEmpty()) {
                             shouldStop = true
+                        } else if (paired && (connected || authenticated)) {
+                            if (connectedSinceMs == 0L) {
+                                connectedSinceMs = System.currentTimeMillis()
+                            } else if (System.currentTimeMillis() - connectedSinceMs >= 6_000L) {
+                                shouldStop = true
+                            }
+                        } else if (paired && !connected && !updatedSyncNotif) {
+                            updatedSyncNotif = true
+                            showSyncUpdate = true
                         }
                     }
                 } catch (_: Exception) {
@@ -105,6 +120,9 @@ class WaPairingService : Service() {
                 if (shouldStop) {
                     handler.post { stopPairingSelf() }
                 } else {
+                    if (showSyncUpdate) {
+                        handler.post { refreshNotificationText("Kode diterima! Menyelesaikan sinkronisasi WA...") }
+                    }
                     handler.postDelayed(this, POLL_INTERVAL_MS)
                 }
             }
@@ -138,6 +156,8 @@ class WaPairingService : Service() {
                 acquireWakeLockIfNeeded()
                 if (!polling) {
                     startedAtMs = System.currentTimeMillis()
+                    connectedSinceMs = 0L
+                    updatedSyncNotif = false
                     polling = true
                     handler.removeCallbacks(pollRunnable)
                     handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
@@ -165,7 +185,15 @@ class WaPairingService : Service() {
         }
     }
 
-    private fun buildNotification(code: String?): Notification {
+    private fun refreshNotificationText(customText: String) {
+        try {
+            val mgr = getSystemService(NotificationManager::class.java) ?: return
+            mgr.notify(NOTIF_ID, buildNotification(currentCode, customText))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildNotification(code: String?, overrideText: String? = null): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -176,7 +204,7 @@ class WaPairingService : Service() {
         }
         val pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, piFlags)
 
-        val text = if (!code.isNullOrEmpty()) {
+        val text = overrideText ?: if (!code.isNullOrEmpty()) {
             "Kode: $code • Masukkan di WA → Perangkat Tertaut"
         } else {
             "Menghubungkan ke server WhatsApp..."

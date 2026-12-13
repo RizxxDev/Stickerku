@@ -20,7 +20,10 @@ import io.flutter.plugin.common.MethodChannel
 import wabridge.Wabridge
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -33,6 +36,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val workerExecutor = Executors.newSingleThreadExecutor()
+    private val transcodeExecutor = Executors.newSingleThreadExecutor()
     private val waExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingAddPackResult: MethodChannel.Result? = null
@@ -392,28 +396,56 @@ class MainActivity : FlutterActivity() {
                         }
 
                         waExecutor.execute {
-                            var tempConvertedAudio: File? = null
                             try {
                                 ensureWaBridgeInit()
-                                val finalAudioPath = if (!audioPath.lowercase().endsWith(".ogg")) {
-                                    val baseOut = File(
-                                        cacheDir,
-                                        "wa_opus_${System.currentTimeMillis()}"
-                                    ).absolutePath
-                                    val trimmed = VideoMediaHelper.trimAudioForSticker(
+                                Wabridge.log("Konversi audio -> Opus mulai")
+
+                                val future = transcodeExecutor.submit<Map<String, Any>> {
+                                    VideoMediaHelper.transcodeToOpusCached(
                                         inputPath = audioPath,
-                                        startMs = 0L,
-                                        endMs = durationMs.coerceIn(500L, 15_000L),
-                                        outputBasePath = baseOut
+                                        durationMs = durationMs.coerceIn(500L, 15_000L),
+                                        cacheDir = cacheDir
                                     )
-                                    val outPath = trimmed["path"]?.toString() ?: audioPath
-                                    if (outPath != audioPath) {
-                                        tempConvertedAudio = File(outPath)
-                                    }
-                                    outPath
-                                } else {
-                                    audioPath
                                 }
+
+                                val opusInfo = try {
+                                    future.get(25, TimeUnit.SECONDS)
+                                } catch (e: TimeoutException) {
+                                    future.cancel(true)
+                                    Wabridge.log("Konversi Opus timeout (>25 dtk)")
+                                    mainHandler.post {
+                                        result.error(
+                                            "AUDIO_OPUS_FAILED",
+                                            "Konversi audio ke Opus melebihi batas waktu (>25 detik). Gunakan Jalur Galeri (Offline).",
+                                            null
+                                        )
+                                    }
+                                    return@execute
+                                } catch (e: Exception) {
+                                    val cause = if (e is ExecutionException) (e.cause ?: e) else e
+                                    val msg = cause.message ?: cause.javaClass.simpleName
+                                    Wabridge.log("Konversi Opus gagal: $msg")
+                                    mainHandler.post {
+                                        result.error(
+                                            "AUDIO_OPUS_FAILED",
+                                            "Konversi audio ke Opus gagal: $msg. Gunakan Jalur Galeri (Offline).",
+                                            null
+                                        )
+                                    }
+                                    return@execute
+                                }
+
+                                val finalAudioPath = opusInfo["path"]?.toString() ?: audioPath
+                                val cached = opusInfo["cached"] == true
+                                val elapsedMs = (opusInfo["elapsedMs"] as? Number)?.toLong() ?: 0L
+                                val sizeBytes = (opusInfo["sizeBytes"] as? Number)?.toLong() ?: 0L
+                                val packets = (opusInfo["packets"] as? Number)?.toInt() ?: 0
+                                val preSkip = (opusInfo["preSkip"] as? Number)?.toInt() ?: 0
+                                val decodeOk = opusInfo["decodeOk"] == true
+                                val actualDurMs = (opusInfo["durationMs"] as? Number)?.toLong() ?: durationMs
+                                Wabridge.log(
+                                    "Konversi Opus selesai (${sizeBytes / 1024} KB, ${elapsedMs} ms, pkt=$packets, preSkip=$preSkip, decode=${if (decodeOk) "ok" else "fail"}, cache=${if (cached) "ya" else "tidak"})"
+                                )
 
                                 val json = Wabridge.sendSoundSticker(
                                     webpPath,
@@ -422,7 +454,7 @@ class MainActivity : FlutterActivity() {
                                     packName,
                                     publisher,
                                     emojis.joinToString(","),
-                                    durationMs,
+                                    if (actualDurMs > 0) actualDurMs else durationMs,
                                     targetPhone
                                 )
                                 mainHandler.post { result.success(json) }
@@ -430,8 +462,6 @@ class MainActivity : FlutterActivity() {
                                 mainHandler.post {
                                     result.error("SEND_SOUND_STICKER_ERROR", e.message, null)
                                 }
-                            } finally {
-                                tempConvertedAudio?.delete()
                             }
                         }
                     }
@@ -804,6 +834,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         workerExecutor.shutdown()
+        transcodeExecutor.shutdownNow()
         waExecutor.shutdown()
         super.onDestroy()
     }

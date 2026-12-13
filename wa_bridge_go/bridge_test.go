@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.mau.fi/whatsmeow"
@@ -164,6 +166,10 @@ func TestBuildAudioStickerProtoRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected AudioMessage fields: mime=%s ptt=%v sec=%d",
 			aud.GetMimetype(), aud.GetPTT(), aud.GetSeconds())
 	}
+	if stk.GetMediaKeyTimestamp() <= 0 || aud.GetMediaKeyTimestamp() <= 0 {
+		t.Fatalf("expected positive MediaKeyTimestamp on both StickerMessage (%d) and AudioMessage (%d)",
+			stk.GetMediaKeyTimestamp(), aud.GetMediaKeyTimestamp())
+	}
 }
 
 func TestGetStatusJSONIncludesLastError(t *testing.T) {
@@ -181,7 +187,8 @@ func TestGetStatusJSONIncludesLastError(t *testing.T) {
 }
 
 func TestInitSQLiteStoreAndLogs(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "test_wa_session.db")
+	tempRoot := t.TempDir()
+	dbPath := filepath.Join(tempRoot, "test_wa_session.db")
 	if err := Init(dbPath); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -197,6 +204,10 @@ func TestInitSQLiteStoreAndLogs(t *testing.T) {
 		mu.Unlock()
 	})
 
+	if got := os.Getenv("TMPDIR"); got != tempRoot {
+		t.Fatalf("expected TMPDIR=%s, got %s", tempRoot, got)
+	}
+
 	raw := GetStatusJSON()
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
@@ -205,8 +216,168 @@ func TestInitSQLiteStoreAndLogs(t *testing.T) {
 	if parsed["paired"] != false || parsed["status"] != "unpaired" {
 		t.Fatalf("expected unpaired initial status, got: %s", raw)
 	}
+	if parsed["authenticated"] != false {
+		t.Fatalf("expected authenticated=false initially, got: %v", parsed["authenticated"])
+	}
 	logs, ok := parsed["logs"].([]any)
 	if !ok || len(logs) == 0 {
 		t.Fatalf("expected non-empty logs after Init, got: %v", parsed["logs"])
+	}
+}
+
+func resetBridgeStateForTest() {
+	mu.Lock()
+	if container != nil {
+		_ = container.Close()
+		container = nil
+	}
+	client = nil
+	storeDBPath = ""
+	initializedOnce = false
+	mu.Unlock()
+}
+
+func TestLogAppearsInStatusJSON(t *testing.T) {
+	Log("test stage line 12345")
+
+	raw := GetStatusJSON()
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("GetStatusJSON failed: %v", err)
+	}
+	logs, ok := parsed["logs"].([]any)
+	if !ok {
+		t.Fatalf("expected logs array, got: %v", parsed["logs"])
+	}
+	found := false
+	for _, l := range logs {
+		if s, _ := l.(string); strings.Contains(s, "test stage line 12345") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected Log() line in status logs, got: %v", logs)
+	}
+}
+
+func TestInitLogoutInitLifecycle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "lifecycle_wa_session.db")
+	t.Cleanup(resetBridgeStateForTest)
+
+	if err := Init(dbPath); err != nil {
+		t.Fatalf("first Init failed: %v", err)
+	}
+	if err := Logout(); err != nil {
+		t.Fatalf("Logout failed: %v", err)
+	}
+	if err := Init(dbPath); err != nil {
+		t.Fatalf("second Init failed: %v", err)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(GetStatusJSON()), &parsed); err != nil {
+		t.Fatalf("GetStatusJSON failed: %v", err)
+	}
+	if parsed["paired"] != false || parsed["status"] != "unpaired" {
+		t.Fatalf("expected clean unpaired state after Init/Logout/Init, got: %v", parsed)
+	}
+
+	mu.Lock()
+	hasContainer := container != nil
+	hasClient := client != nil
+	mu.Unlock()
+	if !hasContainer || !hasClient {
+		t.Fatalf("expected exactly one live store+client, container=%v client=%v", hasContainer, hasClient)
+	}
+}
+
+func buildTestOggPage(headerType byte, granule uint64, serial, seq uint32, packets ...[]byte) []byte {
+	var lacing []byte
+	payloadLen := 0
+	for _, p := range packets {
+		rem := len(p)
+		for rem >= 255 {
+			lacing = append(lacing, 255)
+			rem -= 255
+		}
+		lacing = append(lacing, byte(rem))
+		payloadLen += len(p)
+	}
+	page := make([]byte, 27+len(lacing)+payloadLen)
+	copy(page[0:4], "OggS")
+	page[4] = 0
+	page[5] = headerType
+	binary.LittleEndian.PutUint64(page[6:14], granule)
+	binary.LittleEndian.PutUint32(page[14:18], serial)
+	binary.LittleEndian.PutUint32(page[18:22], seq)
+	page[26] = byte(len(lacing))
+	copy(page[27:], lacing)
+	pos := 27 + len(lacing)
+	for _, p := range packets {
+		copy(page[pos:], p)
+		pos += len(p)
+	}
+	sum := oggCRC32(page, false)
+	binary.LittleEndian.PutUint32(page[22:26], sum)
+	return page
+}
+
+func TestValidateOggOpusBytesValidAndCorrupt(t *testing.T) {
+	opusHead := make([]byte, 19)
+	copy(opusHead[0:8], "OpusHead")
+	opusHead[8] = 1
+	opusHead[9] = 1
+	binary.LittleEndian.PutUint16(opusHead[10:12], 312)
+	binary.LittleEndian.PutUint32(opusHead[12:16], 48000)
+
+	vendor := []byte("StikerKu")
+	opusTags := make([]byte, 8+4+len(vendor)+4)
+	copy(opusTags[0:8], "OpusTags")
+	binary.LittleEndian.PutUint32(opusTags[8:12], uint32(len(vendor)))
+	copy(opusTags[12:], vendor)
+
+	pkt1 := []byte{0xFC, 0x01, 0x02, 0x03}
+	pkt2 := []byte{0xFC, 0x04, 0x05, 0x06}
+	serial := uint32(0x12345678)
+
+	var ogg bytes.Buffer
+	ogg.Write(buildTestOggPage(0x02, 0, serial, 0, opusHead))
+	ogg.Write(buildTestOggPage(0x00, 0, serial, 1, opusTags))
+	ogg.Write(buildTestOggPage(0x04, 312+1920, serial, 2, pkt1, pkt2))
+
+	validBytes := ogg.Bytes()
+	info, err := validateOggOpusBytes(validBytes)
+	if err != nil {
+		t.Fatalf("expected valid RFC 7845 Ogg/Opus bytes, got err: %v", err)
+	}
+	if info.PageCount != 3 || info.PacketCount != 2 || info.PreSkip != 312 || info.TotalSamples != 1920 {
+		t.Fatalf("unexpected oggOpusInfo: %+v", info)
+	}
+
+	// Corrupt CRC
+	badCRC := append([]byte(nil), validBytes...)
+	badCRC[30] ^= 0xFF
+	if _, err := validateOggOpusBytes(badCRC); err == nil {
+		t.Fatalf("expected CRC error on mutated byte")
+	}
+
+	// Corrupt OpusHead magic
+	badHead := append([]byte(nil), validBytes...)
+	idx := bytes.Index(badHead, []byte("OpusHead"))
+	if idx < 0 {
+		t.Fatalf("missing OpusHead in fixture")
+	}
+	badHead[idx] = 'X'
+	if _, err := validateOggOpusBytes(badHead); err == nil {
+		t.Fatalf("expected OpusHead error")
+	}
+
+	// Remove EOS flag
+	noEOS := buildTestOggPage(0x02, 0, serial, 0, opusHead)
+	noEOS = append(noEOS, buildTestOggPage(0x00, 0, serial, 1, opusTags)...)
+	noEOS = append(noEOS, buildTestOggPage(0x00, 312+1920, serial, 2, pkt1, pkt2)...)
+	if _, err := validateOggOpusBytes(noEOS); err == nil {
+		t.Fatalf("expected EOS error when last page lacks 0x04")
 	}
 }

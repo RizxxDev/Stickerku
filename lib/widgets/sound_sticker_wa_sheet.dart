@@ -79,7 +79,10 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
   String? _pairingCode;
   String? _bridgeError;
   String? _bridgeSuccess;
+  String? _sendingStageText;
+  bool _showGalleryFallbackCta = false;
   Timer? _pairPollTimer;
+  Timer? _sendPollTimer;
 
   // Offline gallery state
   bool _isPreparingGallery = false;
@@ -124,6 +127,48 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
   void _stopPairingPoll() {
     _pairPollTimer?.cancel();
     _pairPollTimer = null;
+  }
+
+  void _startSendPoll() {
+    _sendPollTimer?.cancel();
+    var inFlight = false;
+    _sendPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
+      if (!mounted || !_isSendingDirect) {
+        _stopSendPoll();
+        return;
+      }
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        final st = await NativeBridgeService.waBridgeGetStatus();
+        if (!mounted || !_isSendingDirect) return;
+        setState(() {
+          _waStatus = st;
+          if (st.logs.isNotEmpty) {
+            _sendingStageText = st.logs.last;
+          }
+        });
+      } catch (_) {
+        // Ignore transient polling errors while send is in progress
+      } finally {
+        inFlight = false;
+      }
+    });
+  }
+
+  void _stopSendPoll() {
+    _sendPollTimer?.cancel();
+    _sendPollTimer = null;
+  }
+
+  Future<void> _refreshLogsSilently() async {
+    try {
+      final st = await NativeBridgeService.waBridgeGetStatus();
+      if (!mounted) return;
+      setState(() {
+        _waStatus = st;
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadSavedSettingsAndCheck() async {
@@ -257,7 +302,10 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
       _isSendingDirect = true;
       _bridgeError = null;
       _bridgeSuccess = null;
+      _showGalleryFallbackCta = false;
+      _sendingStageText = 'Menyiapkan pengiriman Sound Sticker...';
     });
+    _startSendPoll();
 
     try {
       final targetPhone = _targetPhoneCtrl.text.trim();
@@ -291,16 +339,46 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
       HapticFeedback.mediumImpact();
       setState(() {
         _isSendingDirect = false;
+        _sendingStageText = null;
+        _showGalleryFallbackCta = false;
         _bridgeSuccess =
             'Sound Sticker dengan ikon speaker asli terkirim ke ${res.targetJid ?? 'WhatsApp'}! Buka chat tersebut lalu ketuk Tambah ke Favorit.';
       });
       await _checkBridgeStatus();
-    } catch (e) {
+    } on PlatformException catch (e) {
       if (!mounted) return;
+      final msg = e.message ?? e.code;
+      final lower = msg.toLowerCase();
+      final showFallback =
+          e.code == 'AUDIO_OPUS_FAILED' ||
+          e.code == 'SEND_TIMEOUT' ||
+          lower.contains('opus') ||
+          lower.contains('batas waktu') ||
+          lower.contains('timeout');
       setState(() {
         _isSendingDirect = false;
-        _bridgeError = e.toString().replaceFirst('Exception: ', '');
+        _sendingStageText = null;
+        _bridgeError = msg;
+        _showGalleryFallbackCta = showFallback;
       });
+      await _refreshLogsSilently();
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      final lower = msg.toLowerCase();
+      final showFallback =
+          lower.contains('opus') ||
+          lower.contains('batas waktu') ||
+          lower.contains('timeout');
+      setState(() {
+        _isSendingDirect = false;
+        _sendingStageText = null;
+        _bridgeError = msg;
+        _showGalleryFallbackCta = showFallback;
+      });
+      await _refreshLogsSilently();
+    } finally {
+      _stopSendPoll();
     }
   }
 
@@ -400,6 +478,7 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
   @override
   void dispose() {
     _stopPairingPoll();
+    _stopSendPoll();
     WidgetsBinding.instance.removeObserver(this);
     _pairPhoneCtrl.dispose();
     _targetPhoneCtrl.dispose();
@@ -751,6 +830,18 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
             _bridgeError!,
             style: textTheme.bodySmall?.copyWith(color: tokens.dangerCoral),
           ),
+          if (_showGalleryFallbackCta && !_isPairingOnly) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const Key('wa_fallback_gallery_btn'),
+              onPressed: () {
+                setState(() => _useCompanion = false);
+                _prepareClipForGalleryIfNeeded();
+              },
+              icon: const Icon(Icons.photo_library_rounded, size: 18),
+              label: const Text('Pakai Jalur Galeri (Offline)'),
+            ),
+          ],
         ],
         if (_bridgeSuccess != null) ...[
           const SizedBox(height: AppSpacing.sm),
@@ -805,6 +896,18 @@ class _SoundStickerWaSheetState extends State<SoundStickerWaSheet>
                   : 'Kirim Sound Sticker Asli ke WA 🔊',
             ),
           ),
+          if (_isSendingDirect && _sendingStageText != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _sendingStageText!,
+              key: const Key('wa_sending_stage_text'),
+              textAlign: TextAlign.center,
+              style: textTheme.labelSmall?.copyWith(
+                color: tokens.textSecondary,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ],
         ],
       ],
     );

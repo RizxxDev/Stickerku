@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
@@ -844,6 +846,39 @@ void main() {
       await tester.pump();
       expect(latestRange.start, greaterThan(prevStart + 1.0));
       expect((latestRange.end - latestRange.start), closeTo(10.0, 0.05));
+    });
+
+    test('NativeBridgeService.waBridgeSendSoundSticker throws SEND_TIMEOUT when platform hangs', () async {
+      const channel = MethodChannel('com.stikerku.stikerku/native');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'waBridgeSendSoundSticker') {
+          return Completer<dynamic>().future;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      await expectLater(
+        () => NativeBridgeService.waBridgeSendSoundSticker(
+          webpPath: '/tmp/sticker.webp',
+          audioPath: '/tmp/audio.m4a',
+          packId: 'pack_1',
+          packName: 'Pack 1',
+          publisher: 'StikerKu',
+          emojis: const ['🔊'],
+          durationMs: 3000,
+          timeout: const Duration(milliseconds: 50),
+        ),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'SEND_TIMEOUT')
+              .having((e) => e.message, 'message', contains('batas waktu')),
+        ),
+      );
     });
   });
 }

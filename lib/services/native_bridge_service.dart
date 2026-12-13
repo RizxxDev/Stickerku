@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -573,6 +574,7 @@ class NativeBridgeService {
     required List<String> emojis,
     required int durationMs,
     String targetPhone = '',
+    Duration timeout = const Duration(seconds: 120),
   }) async {
     try {
       final raw = await _channel.invokeMethod<dynamic>(
@@ -587,7 +589,7 @@ class NativeBridgeService {
           'durationMs': durationMs,
           'targetPhone': targetPhone.trim(),
         },
-      );
+      ).timeout(timeout);
       if (raw is String && raw.isNotEmpty) {
         return WaNativeSendResult.fromJson(
           jsonDecode(raw) as Map<String, dynamic>,
@@ -597,8 +599,14 @@ class NativeBridgeService {
         return WaNativeSendResult.fromJson(Map<String, dynamic>.from(raw));
       }
       throw Exception('Respons pengiriman Sound Sticker kosong.');
-    } on PlatformException catch (e) {
-      throw Exception(e.message ?? e.code);
+    } on TimeoutException {
+      throw PlatformException(
+        code: 'SEND_TIMEOUT',
+        message:
+            'Pengiriman stiker melebihi batas waktu (${timeout.inSeconds} detik). Periksa Log Koneksi atau pakai Jalur Galeri (Offline).',
+      );
+    } on PlatformException {
+      rethrow;
     }
   }
 }
