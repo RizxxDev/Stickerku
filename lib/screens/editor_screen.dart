@@ -89,8 +89,10 @@ class _EditorScreenState extends State<EditorScreen>
 
   Future<void> _loadSourceImages() async {
     try {
-      for (final path in _doc.sourceFramePaths) {
-        final bytes = await File(path).readAsBytes();
+      final paths = _doc.sourceFramePaths;
+      final previewStride = paths.length > 60 ? (paths.length / 60).ceil() : 1;
+      for (var i = 0; i < paths.length; i += previewStride) {
+        final bytes = await File(paths[i]).readAsBytes();
         final decoded = await StickerRenderer.decodeUiImage(bytes);
         _sourceUiFrames.add(decoded);
       }
@@ -100,7 +102,10 @@ class _EditorScreenState extends State<EditorScreen>
       }
       if (_sourceUiFrames.length > 1) {
         _frameCycleTimer = Timer.periodic(
-          Duration(milliseconds: _doc.sourceFrameDurationMs.clamp(60, 400)),
+          Duration(
+            milliseconds:
+                (_doc.sourceFrameDurationMs * previewStride).clamp(33, 400),
+          ),
           (_) {
             if (!mounted || _sourceUiFrames.isEmpty) return;
             setState(() {

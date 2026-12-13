@@ -302,7 +302,7 @@ class MainActivity : FlutterActivity() {
                         val videoPath = call.argument<String>("videoPath")
                         val startMs = (call.argument<Number>("startMs") ?: 0).toLong()
                         val endMs = (call.argument<Number>("endMs") ?: 4000).toLong()
-                        val fps = call.argument<Int>("fps") ?: 10
+                        val fps = call.argument<Int>("fps") ?: 0
                         val outputDir = call.argument<String>("outputDir")
                         val fitMode = call.argument<String>("fitMode") ?: "crop"
                         if (videoPath == null || outputDir == null) {

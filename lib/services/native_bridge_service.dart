@@ -406,7 +406,7 @@ class NativeBridgeService {
     if (result is List) {
       final frames = result.map((e) => e.toString()).toList();
       final clip = (endMs - startMs).clamp(300, 10000);
-      final dur = frames.isNotEmpty ? (clip ~/ frames.length).clamp(50, 350) : 110;
+      final dur = frames.isNotEmpty ? (clip ~/ frames.length).clamp(33, 350) : 110;
       return ExtractedVideoResult(
         framePaths: frames,
         frameDurationMs: dur,

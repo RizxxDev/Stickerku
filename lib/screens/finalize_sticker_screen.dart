@@ -130,7 +130,7 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
       final disableAnimations = MediaQuery.disableAnimationsOf(context);
       if (_previewPngPaths.length > 1 && !disableAnimations) {
         _previewTimer = Timer.periodic(
-          Duration(milliseconds: _frameDurationMs.clamp(60, 350)),
+          Duration(milliseconds: _frameDurationMs.clamp(33, 350)),
           (_) {
             if (!mounted || _previewPngPaths.isEmpty) return;
             setState(() {
@@ -200,8 +200,13 @@ class _FinalizeStickerScreenState extends State<FinalizeStickerScreen> {
 
       final persistedFrames = <String>[];
       for (var i = 0; i < _previewPngPaths.length; i++) {
-        final dest = '${packDir.path}/${stickerId}_f$i.png';
-        await File(_previewPngPaths[i]).copy(dest);
+        final src = _previewPngPaths[i];
+        final ext = src.toLowerCase().endsWith('.jpg') ||
+                src.toLowerCase().endsWith('.jpeg')
+            ? 'jpg'
+            : 'png';
+        final dest = '${packDir.path}/${stickerId}_f$i.$ext';
+        await File(src).copy(dest);
         persistedFrames.add(dest);
       }
 

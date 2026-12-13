@@ -61,7 +61,7 @@ Kedua metode otomatis (`Auto Cutout AI` & `Magic Wand`) **dinonaktifkan pada sum
    - Menggambar subjek hasil cutout, coretan `brushStrokes`, `emojiLayers`, dan `textLayers` (mengikuti `motion.textOpacity`, khusus preset `blinkText`).
 
 ### Strategi Ekspor Frame (`renderAllExportFrames`)
-- **Sumber Multi-Frame (Video / GIF)**: Merender setiap frame dari `sourceFramePaths` dengan `motionPhase = i / total`, mempertahankan `doc.sourceFrameDurationMs`.
+- **Sumber Multi-Frame (Video / GIF)**: Jika pengguna tidak mengubah kanvas sama sekali (tanpa crop bentuk, outline, coretan, teks, emoji, maupun `MotionPreset`), *fast-path* langsung menyalin frame sumber (`.jpg`/`.png`) tanpa re-render ulang; bila ada edit, merender setiap frame dari `sourceFramePaths` dengan `motionPhase = i / total`, mempertahankan `doc.sourceFrameDurationMs`. Pada preview interaktif `EditorScreen`, klip `> 60` frame disubsample maks 60 frame (`previewStride`) agar memori GPU hemat sementara seluruh frame asli (`8–200`) tetap dipertahankan saat ekspor.
 - **Foto Statis (`MotionPreset.none`)**: Merender 1 PNG (`exp_000.png`, durasi nominal `120ms`).
 - **Foto Statis + `MotionPreset`**: Merender **12 frame PNG** (`motionPhase = i / 12`) dengan `frameDurationMs = 90` (~1,08 detik per loop).
 
@@ -82,4 +82,4 @@ Kedua metode otomatis (`Auto Cutout AI` & `Magic Wand`) **dinonaktifkan pada sum
 - **GIF Import (`StickerRenderer.decodeGifToFrames`)**:
   - Menggunakan `img.GifDecoder` untuk memecah frame GIF, melakukan sampling maksimal **24 frame** (memakai `stride = ceil(frames / 24)`), crop tengah menjadi `512×512` PNG ke temp dir, dan menghitung `frameDurationMs` rata-rata (`60..400 ms`).
 - **Video Import ([video_trim_screen.dart](../lib/screens/video_trim_screen.dart) & [capcut_video_timeline.dart](../lib/widgets/capcut_video_timeline.dart))**:
-  - Memutar video sumber via `video_player` dengan auto-loop ketat di dalam `[start .. end]` (`0.4–10.0` detik), dilengkapi **CapCut-style Timeline** (filmstrip thumbnail dari `extractVideoTimelineThumbnails`, handle kiri/kanan, geser blok pilihan tengah, dan playhead putih sinkron), toggle rasio **Penuh 1:1** (`crop`) vs **Fit Utuh** (`contain`), serta toggle **Mode HD Sound Sticker (≤ 950 KB)** sebelum ekstraksi frame PTS-akurat (`MediaCodec`) + `extractAudioFromVideo`.
+  - Memutar video sumber via `video_player` dengan auto-loop ketat di dalam `[start .. end]` (`0.4–10.0` detik), dilengkapi **CapCut-style Timeline** (filmstrip thumbnail dari `extractVideoTimelineThumbnails`, handle kiri/kanan, geser blok pilihan tengah, dan playhead putih sinkron), pemilih FPS (**Auto / 10 / 12 / 15 / 20 FPS** hingga 200 frame), toggle rasio **Penuh 1:1** (`crop`) vs **Fit Utuh** (`contain`), serta toggle **Mode HD Sound Sticker (≤ 950 KB)** sebelum ekstraksi frame PTS-akurat (`MediaCodec`) + `extractAudioFromVideo`.

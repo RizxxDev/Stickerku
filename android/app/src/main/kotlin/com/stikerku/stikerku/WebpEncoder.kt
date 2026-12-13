@@ -157,10 +157,67 @@ object WebpEncoder {
         return outFile.absolutePath
     }
 
+    private data class EncodePass(
+        val stride: Int,
+        val softInnerSize: Int?,
+        val minQual: Int,
+        val maxQual: Int
+    )
+
+    private fun decodeAndEncodeFrame(
+        path: String,
+        quality: Int,
+        softInnerSize: Int?
+    ): ByteArray? {
+        val raw = BitmapFactory.decodeFile(path) ?: return null
+        var squared: Bitmap? = null
+        var inner: Bitmap? = null
+        var finalBmp: Bitmap? = null
+        try {
+            squared = scaleToSquare(raw, STICKER_SIZE)
+            if (squared !== raw) {
+                raw.recycle()
+            }
+            finalBmp = if (softInnerSize != null && softInnerSize in 128 until STICKER_SIZE) {
+                inner = Bitmap.createScaledBitmap(squared, softInnerSize, softInnerSize, true)
+                squared.recycle()
+                squared = null
+                val upscaled = Bitmap.createScaledBitmap(inner, STICKER_SIZE, STICKER_SIZE, true)
+                inner.recycle()
+                inner = null
+                upscaled
+            } else {
+                val chosen = squared
+                squared = null
+                chosen
+            }
+            val singleWebp = compressLossyWebp(finalBmp, quality)
+            return extractBitstreamChunks(singleWebp)
+        } finally {
+            try {
+                if (!raw.isRecycled) raw.recycle()
+            } catch (_: Exception) {
+            }
+            try {
+                if (squared != null && !squared.isRecycled) squared.recycle()
+            } catch (_: Exception) {
+            }
+            try {
+                if (inner != null && !inner.isRecycled) inner.recycle()
+            } catch (_: Exception) {
+            }
+            try {
+                if (finalBmp != null && !finalBmp.isRecycled) finalBmp.recycle()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /**
-     * Encodes multiple PNG frames into an Animated WebP (512x512) conforming to
+     * Encodes multiple PNG/JPEG frames into an Animated WebP (512x512) conforming to
      * Google's WebP Extended Container specification (VP8X + ANIM + ANMF chunks),
-     * using binary-search quality (10..94) to maximize visual sharpness below [maxBytes].
+     * streaming 1 Bitmap at a time (anti-OOM for up to 200 frames) and prioritizing
+     * full FPS (`stride = 1`) via binary-search quality and optional soft-scaling before dropping frames.
      */
     fun encodeAnimatedWebP(
         framePaths: List<String>,
@@ -170,82 +227,82 @@ object WebpEncoder {
         maxBytes: Int = MAX_ANIMATED_BYTES
     ): Long {
         require(framePaths.isNotEmpty()) { "Daftar frame animasi kosong" }
-
-        val bitmaps = framePaths.mapNotNull { path ->
-            val bmp = BitmapFactory.decodeFile(path) ?: return@mapNotNull null
-            val sq = scaleToSquare(bmp, STICKER_SIZE)
-            if (sq !== bmp) bmp.recycle()
-            sq
-        }
-        require(bitmaps.isNotEmpty()) { "Tidak ada frame valid yang dapat dibaca" }
+        val validPaths = framePaths.filter { File(it).exists() }
+        require(validPaths.isNotEmpty()) { "Tidak ada frame valid yang dapat dibaca" }
 
         val exifBytes = buildWhatsAppExifBytes(exifMetadata)
         val targetCap = maxBytes.coerceIn(100 * 1024, 1024 * 1024)
-        try {
-            val safeDuration = frameDurationMs.coerceIn(40, 1000)
+        val safeDuration = frameDurationMs.coerceIn(33, 1000)
 
-            fun encodeAt(selected: List<Bitmap>, effectiveDuration: Int, quality: Int): ByteArray {
-                val encodedFrames = selected.map { bmp ->
-                    val singleWebp = compressLossyWebp(bmp, quality)
-                    extractBitstreamChunks(singleWebp)
-                }
-                val muxed = muxAnimatedWebp(
-                    width = STICKER_SIZE,
-                    height = STICKER_SIZE,
-                    framePayloads = encodedFrames,
-                    frameDurationMs = effectiveDuration
-                )
-                return if (exifBytes != null) injectExifChunk(muxed, exifBytes) else muxed
+        fun encodeAt(
+            selectedPaths: List<String>,
+            effectiveDuration: Int,
+            quality: Int,
+            softInnerSize: Int?
+        ): ByteArray {
+            val encodedFrames = selectedPaths.mapNotNull { path ->
+                decodeAndEncodeFrame(path, quality, softInnerSize)
             }
-
-            var bestUnderCap: ByteArray? = null
-            var smallestFallback: ByteArray? = null
-
-            for (stride in intArrayOf(1, 2, 3)) {
-                val selected = ArrayList<Bitmap>()
-                var i = 0
-                while (i < bitmaps.size) {
-                    selected.add(bitmaps[i])
-                    i += stride
-                }
-                if (selected.isEmpty()) selected.add(bitmaps.first())
-
-                val effectiveDuration = (safeDuration * stride).coerceAtMost(1000)
-                val minQual = if (stride == 3) 10 else 18
-
-                val minCandidate = encodeAt(selected, effectiveDuration, minQual)
-                if (smallestFallback == null || minCandidate.size < smallestFallback.size) {
-                    smallestFallback = minCandidate
-                }
-                if (minCandidate.size > targetCap) {
-                    continue
-                }
-
-                var bestForStride = minCandidate
-                var lo = minQual + 1
-                var hi = 94
-                while (lo <= hi) {
-                    val mid = (lo + hi) ushr 1
-                    val candidate = encodeAt(selected, effectiveDuration, mid)
-                    if (candidate.size <= targetCap) {
-                        bestForStride = candidate
-                        lo = mid + 1
-                    } else {
-                        hi = mid - 1
-                    }
-                }
-                bestUnderCap = bestForStride
-                break
-            }
-
-            val finalBytes = bestUnderCap ?: smallestFallback ?: ByteArray(0)
-            val outFile = File(outputPath)
-            outFile.parentFile?.mkdirs()
-            FileOutputStream(outFile).use { it.write(finalBytes) }
-            return finalBytes.size.toLong()
-        } finally {
-            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
+            require(encodedFrames.isNotEmpty()) { "Tidak ada frame valid yang dapat dikodekan" }
+            val muxed = muxAnimatedWebp(
+                width = STICKER_SIZE,
+                height = STICKER_SIZE,
+                framePayloads = encodedFrames,
+                frameDurationMs = effectiveDuration
+            )
+            return if (exifBytes != null) injectExifChunk(muxed, exifBytes) else muxed
         }
+
+        val passes = listOf(
+            EncodePass(stride = 1, softInnerSize = null, minQual = 8, maxQual = 94),
+            EncodePass(stride = 1, softInnerSize = 360, minQual = 8, maxQual = 72),
+            EncodePass(stride = 2, softInnerSize = null, minQual = 14, maxQual = 90),
+            EncodePass(stride = 3, softInnerSize = null, minQual = 10, maxQual = 86)
+        )
+
+        var bestUnderCap: ByteArray? = null
+        var smallestFallback: ByteArray? = null
+
+        for (pass in passes) {
+            val selected = ArrayList<String>((validPaths.size + pass.stride - 1) / pass.stride)
+            var i = 0
+            while (i < validPaths.size) {
+                selected.add(validPaths[i])
+                i += pass.stride
+            }
+            if (selected.isEmpty()) selected.add(validPaths.first())
+
+            val effectiveDuration = (safeDuration * pass.stride).coerceAtMost(1000)
+            val minCandidate = encodeAt(selected, effectiveDuration, pass.minQual, pass.softInnerSize)
+            if (smallestFallback == null || minCandidate.size < smallestFallback.size) {
+                smallestFallback = minCandidate
+            }
+            if (minCandidate.size > targetCap) {
+                continue
+            }
+
+            var bestForPass = minCandidate
+            var lo = pass.minQual + 1
+            var hi = pass.maxQual
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val candidate = encodeAt(selected, effectiveDuration, mid, pass.softInnerSize)
+                if (candidate.size <= targetCap) {
+                    bestForPass = candidate
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            bestUnderCap = bestForPass
+            break
+        }
+
+        val finalBytes = bestUnderCap ?: smallestFallback ?: ByteArray(0)
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        FileOutputStream(outFile).use { it.write(finalBytes) }
+        return finalBytes.size.toLong()
     }
 
     /**

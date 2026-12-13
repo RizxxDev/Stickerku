@@ -10,14 +10,17 @@ import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:stikerku/models/changelog_entry.dart';
 import 'package:stikerku/models/editor_layer.dart';
 import 'package:stikerku/models/sticker_item.dart';
 import 'package:stikerku/models/sticker_pack.dart';
 import 'package:stikerku/models/sticker_type.dart';
+import 'package:stikerku/screens/changelog_screen.dart';
 import 'package:stikerku/screens/editor_screen.dart';
 import 'package:stikerku/screens/finalize_sticker_screen.dart';
 import 'package:stikerku/screens/home_screen.dart';
 import 'package:stikerku/screens/opening_splash_screen.dart';
+import 'package:stikerku/screens/video_trim_screen.dart';
 import 'package:stikerku/services/native_bridge_service.dart';
 import 'package:stikerku/services/segmentation_service.dart';
 import 'package:stikerku/services/sticker_archive_service.dart';
@@ -288,6 +291,7 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pump(const Duration(milliseconds: 100));
 
+      expect(find.byKey(const Key('home_changelog_btn')), findsOneWidget);
       expect(find.byKey(const Key('home_theme_toggle_btn')), findsOneWidget);
       expect(find.byKey(const Key('home_wa_link_btn')), findsOneWidget);
       expect(find.byKey(const Key('home_import_btn')), findsOneWidget);
@@ -879,6 +883,73 @@ void main() {
               .having((e) => e.message, 'message', contains('batas waktu')),
         ),
       );
+    });
+
+    testWidgets('ChangelogScreen renders releases and filters by category', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme(),
+          home: const ChangelogScreen(),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Riwayat Pembaruan'), findsOneWidget);
+      expect(find.byKey(const Key('changelog_version_badge')), findsOneWidget);
+      expect(find.text('v$appCurrentVersion'), findsNWidgets(2));
+      expect(find.text('Terbaru'), findsOneWidget);
+      expect(find.text('Halaman Riwayat Pembaruan (Changelog)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('changelog_filter_fix')));
+      await tester.pump();
+      expect(
+        find.text('Perbaikan Audio Stiker "Tidak Dapat Memutar Suara"'),
+        findsOneWidget,
+      );
+      expect(find.text('Halaman Riwayat Pembaruan (Changelog)'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('changelog_filter_feature')));
+      await tester.pump();
+      expect(find.text('Pemilih FPS Video Tinggi (Auto / 10 / 12 / 15 / 20 FPS)'), findsOneWidget);
+      expect(
+        find.text('Perbaikan Audio Stiker "Tidak Dapat Memutar Suara"'),
+        findsNothing,
+      );
+    });
+
+    test('VideoTrimScreen.estimateFrameCount supports >6 FPS up to 20 FPS (200 frames) and fast-path export', () async {
+      // Legacy 6 FPS @10s (60 frames) is now replaced by 10 FPS Auto (100) and up to 20 FPS (200)
+      expect(VideoTrimScreen.estimateFrameCount(10.0, 0), 100);
+      expect(VideoTrimScreen.estimateFrameCount(5.0, 0), 60);
+      expect(VideoTrimScreen.estimateFrameCount(2.0, 0), 30);
+      expect(VideoTrimScreen.estimateFrameCount(10.0, 12), 120);
+      expect(VideoTrimScreen.estimateFrameCount(10.0, 15), 150);
+      expect(VideoTrimScreen.estimateFrameCount(10.0, 20), 200);
+
+      final tempDir = Directory.systemTemp.createTempSync('stikerku_fastpath_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final frames = <String>[];
+      final samplePng = _createTestPngBytes();
+      for (var i = 0; i < 4; i++) {
+        final p = '${tempDir.path}/src_$i.jpg';
+        File(p).writeAsBytesSync(samplePng);
+        frames.add(p);
+      }
+
+      final doc = EditorDocument(
+        sourceFramePaths: frames,
+        sourceFrameDurationMs: 50,
+      );
+      final outDir = '${tempDir.path}/out';
+      final rendered = await StickerRenderer.renderAllExportFrames(
+        doc: doc,
+        outputDir: outDir,
+      );
+      expect(rendered.pngPaths.length, 4);
+      expect(rendered.frameDurationMs, 50);
+      expect(rendered.pngPaths.first.endsWith('.jpg'), isTrue);
     });
   });
 }

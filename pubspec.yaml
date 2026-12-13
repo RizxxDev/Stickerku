@@ -1,7 +1,7 @@
 name: stikerku
 description: "StikerKu — Aplikasi pembuat stiker WhatsApp (No Audio, With Audio, dan Stiker Bergerak) dengan editor foto lengkap."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.2.0+3
 
 environment:
   sdk: ^3.14.0

@@ -22,13 +22,33 @@ class VideoTrimScreen extends StatefulWidget {
     this.targetPackId,
   });
 
+  /// Mirrors native `VideoMediaHelper.extractVideoFrames` frame budget math:
+  /// `selectedFps <= 0` uses Auto adaptive FPS (15/12/10 FPS, max 100 frames);
+  /// `selectedFps > 0` targets 6..20 FPS up to 200 frames.
+  static int estimateFrameCount(double clipSeconds, int selectedFps) {
+    final safeClip = clipSeconds.clamp(0.3, 10.0);
+    if (selectedFps <= 0) {
+      if (safeClip <= 3.0) {
+        return (safeClip * 15).round().clamp(8, 45);
+      } else if (safeClip <= 6.0) {
+        return (safeClip * 12).round().clamp(24, 72);
+      } else {
+        return (safeClip * 10).round().clamp(48, 100);
+      }
+    }
+    final clampedFps = selectedFps.clamp(6, 20);
+    return (safeClip * clampedFps).round().clamp(8, 200);
+  }
+
   @override
   State<VideoTrimScreen> createState() => _VideoTrimScreenState();
 }
 
 class _VideoTrimScreenState extends State<VideoTrimScreen> {
   static const double _maxClipSeconds = 10.0;
-  static const int _targetFps = 10;
+  static const List<int> _fpsOptions = [0, 10, 12, 15, 20];
+
+  int _selectedFps = 0; // 0 = Auto (10-15 FPS)
 
   late VideoPlayerController _controller;
   bool _initialized = false;
@@ -146,16 +166,6 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
     }
   }
 
-  int _estimateAdaptiveFrames(double clipSec) {
-    if (clipSec <= 3.0) {
-      return (clipSec * 12).round().clamp(8, 36);
-    } else if (clipSec <= 6.0) {
-      return (clipSec * 9).round().clamp(24, 48);
-    } else {
-      return (clipSec * 6).round().clamp(36, 60);
-    }
-  }
-
   String _formatTimestamp(double seconds) {
     final totalTenths = (seconds * 10).round().clamp(0, 36000);
     final mins = (totalTenths ~/ 600).toString().padLeft(2, '0');
@@ -191,7 +201,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
         videoPath: widget.videoPath,
         startMs: startMs,
         endMs: endMs,
-        fps: _targetFps,
+        fps: _selectedFps,
         outputDir: sessionDir,
         fitMode: _fitMode,
       );
@@ -255,7 +265,8 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
     final tokens = AppTheme.tokens(context);
     final textTheme = Theme.of(context).textTheme;
     final clipLen = (_range.end - _range.start).clamp(0.4, _maxClipSeconds);
-    final estFrames = _estimateAdaptiveFrames(clipLen);
+    final estFrames = VideoTrimScreen.estimateFrameCount(clipLen, _selectedFps);
+    final estFps = (estFrames / clipLen).round().clamp(1, 30);
 
     return Scaffold(
       appBar: AppBar(
@@ -360,7 +371,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                                               BorderRadius.circular(10),
                                         ),
                                         child: Text(
-                                          '~$estFrames frame • ${clipLen.toStringAsFixed(1)}s',
+                                          '~$estFrames frame • $estFps FPS • ${clipLen.toStringAsFixed(1)}s',
                                           style: textTheme.labelSmall?.copyWith(
                                             color:
                                                 StikerKuTokens.dark.emeraldBright,
@@ -472,6 +483,47 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Text(
+                            'FPS:',
+                            style: textTheme.labelMedium?.copyWith(
+                              color: tokens.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          for (final fpsOpt in _fpsOptions) ...[
+                            ChoiceChip(
+                              key: Key('video_trim_fps_$fpsOpt'),
+                              label: Text(
+                                fpsOpt == 0 ? 'Auto' : '$fpsOpt FPS',
+                              ),
+                              selected: _selectedFps == fpsOpt,
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _selectedFps = fpsOpt);
+                              },
+                            ),
+                            if (fpsOpt != _fpsOptions.last)
+                              const SizedBox(width: 6),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (_selectedFps >= 15 && clipLen > 5.0)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Tips: Aktifkan Mode HD di bawah agar 15–20 FPS tetap tajam di klip panjang.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: tokens.audioAmber,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,

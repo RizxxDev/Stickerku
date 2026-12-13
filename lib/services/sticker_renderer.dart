@@ -259,6 +259,33 @@ class StickerRenderer {
 
     if (doc.isMultiFrameSource) {
       final total = doc.sourceFramePaths.length;
+      final hasNoEdits = doc.cropShape == CropShape.square &&
+          doc.imageOffset == Offset.zero &&
+          (doc.imageScale - 1.0).abs() < 0.001 &&
+          doc.imageRotation.abs() < 0.001 &&
+          doc.cutoutPngBytes == null &&
+          doc.outlineWidth <= 0.5 &&
+          doc.brushStrokes.isEmpty &&
+          doc.eraserStrokes.isEmpty &&
+          doc.textLayers.isEmpty &&
+          doc.emojiLayers.isEmpty &&
+          doc.motionPreset == MotionPreset.none;
+
+      if (hasNoEdits) {
+        for (var i = 0; i < total; i++) {
+          final srcPath = doc.sourceFramePaths[i];
+          final ext = srcPath.toLowerCase().endsWith('.jpg') ||
+                  srcPath.toLowerCase().endsWith('.jpeg')
+              ? 'jpg'
+              : 'png';
+          final outPath =
+              '${dir.path}/exp_${i.toString().padLeft(3, '0')}.$ext';
+          await File(srcPath).copy(outPath);
+          outPaths.add(outPath);
+        }
+        return (pngPaths: outPaths, frameDurationMs: doc.sourceFrameDurationMs);
+      }
+
       for (var i = 0; i < total; i++) {
         final rawBytes = await File(doc.sourceFramePaths[i]).readAsBytes();
         final uiImg = await decodeUiImage(rawBytes);

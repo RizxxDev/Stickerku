@@ -25,6 +25,7 @@ import '../widgets/import_preview_sheet.dart';
 import '../widgets/media_source_sheet.dart';
 import '../widgets/sound_sticker_wa_sheet.dart';
 import '../widgets/whatsapp_export_helper.dart';
+import 'changelog_screen.dart';
 import 'editor_screen.dart';
 import 'pack_detail_screen.dart';
 import 'video_trim_screen.dart';
@@ -490,7 +491,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   Text(
-                    'Pembuat Stiker WhatsApp',
+                    totalStickers > 0
+                        ? '$totalStickers Stiker tersimpan'
+                        : 'Pembuat Stiker WhatsApp',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.bodySmall?.copyWith(
@@ -504,30 +507,18 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
-          if (totalStickers > 0)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.surfaceCard,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: tokens.borderSubtle),
-                  ),
-                  child: Text(
-                    '$totalStickers Stiker',
-                    style: textTheme.labelSmall?.copyWith(
-                      color: tokens.emeraldBright,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          IconButton(
+            key: const Key('home_changelog_btn'),
+            tooltip: 'Riwayat Pembaruan',
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ChangelogScreen()),
+              );
+            },
+            icon: const Icon(Icons.history_rounded),
+          ),
           IconButton(
             key: const Key('home_wa_link_btn'),
             tooltip: _waPaired

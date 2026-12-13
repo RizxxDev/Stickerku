@@ -653,7 +653,7 @@ class _StickerPreviewDialogState extends State<_StickerPreviewDialog> {
     });
     if (_frames.length > 1) {
       _frameTimer = Timer.periodic(
-        Duration(milliseconds: widget.item.frameDurationMs.clamp(60, 350)),
+        Duration(milliseconds: widget.item.frameDurationMs.clamp(33, 350)),
         (_) {
           if (!mounted || _frames.isEmpty) return;
           setState(() => _frameIndex = (_frameIndex + 1) % _frames.length);

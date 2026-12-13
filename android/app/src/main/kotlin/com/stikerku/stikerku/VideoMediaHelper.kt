@@ -815,11 +815,16 @@ object VideoMediaHelper {
         )
         val clipDurationMs = (clampedEnd - clampedStart).coerceIn(300L, 10_000L)
 
-        // Adaptive frame budget calibrated to WhatsApp animated sticker limits
-        val targetCount = when {
-            clipDurationMs <= 3000L -> ((clipDurationMs * maxOf(fps, 10)) / 1000L).toInt().coerceIn(8, 36)
-            clipDurationMs <= 6000L -> ((clipDurationMs * 9L) / 1000L).toInt().coerceIn(24, 48)
-            else -> ((clipDurationMs * 6L) / 1000L).toInt().coerceIn(36, 60)
+        // Adaptive or user-selected FPS budget (supports >6 FPS up to 20 FPS / 200 frames)
+        val targetCount = if (fps <= 0) {
+            when {
+                clipDurationMs <= 3000L -> ((clipDurationMs * 15L) / 1000L).toInt().coerceIn(8, 45)
+                clipDurationMs <= 6000L -> ((clipDurationMs * 12L) / 1000L).toInt().coerceIn(24, 72)
+                else -> ((clipDurationMs * 10L) / 1000L).toInt().coerceIn(48, 100)
+            }
+        } else {
+            val clampedFps = fps.coerceIn(6, 20)
+            ((clipDurationMs * clampedFps.toLong()) / 1000L).toInt().coerceIn(8, 200)
         }
 
         val startUs = clampedStart * 1000L
@@ -850,7 +855,7 @@ object VideoMediaHelper {
         }
 
         val actualFrameDurationMs = if (resultPaths.isNotEmpty()) {
-            (clipDurationMs / resultPaths.size).toInt().coerceIn(50, 350)
+            (clipDurationMs / resultPaths.size).toInt().coerceIn(33, 350)
         } else {
             110
         }
@@ -913,7 +918,7 @@ object VideoMediaHelper {
             var inputDone = false
             var outputDone = false
             var nextTargetIdx = 0
-            val deadlineNs = System.nanoTime() + 45_000_000_000L
+            val deadlineNs = System.nanoTime() + 60_000_000_000L
 
             while (!outputDone && nextTargetIdx < targetTimesUs.size && System.nanoTime() < deadlineNs) {
                 if (!inputDone) {
@@ -957,12 +962,17 @@ object VideoMediaHelper {
                                 }
                                 if (formatted !== rotatedBmp) rotatedBmp.recycle()
 
+                                val usePng = fitMode == "contain"
                                 val outFile = File(
                                     outputDir,
-                                    "frame_${resultPaths.size.toString().padStart(3, '0')}.png"
+                                    "frame_${resultPaths.size.toString().padStart(3, '0')}.${if (usePng) "png" else "jpg"}"
                                 )
                                 FileOutputStream(outFile).use { stream ->
-                                    formatted.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                                    if (usePng) {
+                                        formatted.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                                    } else {
+                                        formatted.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                                    }
                                 }
                                 formatted.recycle()
                                 resultPaths.add(outFile.absolutePath)
@@ -1017,9 +1027,17 @@ object VideoMediaHelper {
                     cropCenterSquare(raw, FRAME_SIZE)
                 }
                 if (formatted !== raw) raw.recycle()
-                val outFile = File(outputDir, "frame_${resultPaths.size.toString().padStart(3, '0')}.png")
+                val usePng = fitMode == "contain"
+                val outFile = File(
+                    outputDir,
+                    "frame_${resultPaths.size.toString().padStart(3, '0')}.${if (usePng) "png" else "jpg"}"
+                )
                 FileOutputStream(outFile).use { stream ->
-                    formatted.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    if (usePng) {
+                        formatted.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    } else {
+                        formatted.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                    }
                 }
                 formatted.recycle()
                 resultPaths.add(outFile.absolutePath)
